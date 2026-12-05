@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Step 4 — Retro 3D Bedroom (Self-Contained)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #05070b; color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
+    }
+    #topbar {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      justify-content: space-between; padding: 8px 10px;
+      background: #10151f; border-bottom: 1px solid #263042; font-size: 11px;
+    }
+    #telemetry { font-family: monospace; color: #79c0ff; }
+    #diag-panel {
+      display: block; padding: 10px; margin: 8px; border-radius: 6px;
+      background: #131924; border: 1px solid #2e3b52;
+      font-family: monospace; font-size: 11px; line-height: 1.45;
+      max-height: 45dvh; overflow-y: auto;
+    }
+    #diag-panel.ok { border-color: #2ea043; background: rgba(46, 160, 67, 0.12); }
+    #diag-panel.error { border-color: #f85149; background: rgba(248, 81, 73, 0.16); color: #ffb4ae; }
+    #diag-panel.hidden { display: none; }
+    #stage-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 6px; min-height: 0; }
+    #viewport {
+      width: min(100%, calc((100dvh - 180px) * 4 / 3)); aspect-ratio: 4 / 3;
+      background: #000; border: 1px solid #2b3648; border-radius: 4px; overflow: hidden; touch-action: none;
+    }
+    #controls {
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+      background: #10151f; border-top: 1px solid #263042; align-items: center;
+    }
+    button {
+      background: #1f2735; color: #e6edf3; border: 1px solid #344157;
+      border-radius: 5px; padding: 6px 9px; font-size: 11px; cursor: pointer;
+    }
+    button.active { background: #1f6feb; border-color: #58a6ff; }
+    #status { font-size: 11px; color: #9fb0c7; width: 100%; font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <div id="telemetry">Stage 1/5: Running WebGL pre-flight check...</div>
+    <div>
+      <button id="toggle-diag">Diag</button>
+      <button id="prof-perf">Perf</button>
+      <button id="prof-bal" class="active">Balanced</button>
+    </div>
+  </div>
+
+  <div id="diag-panel"></div>
+
+  <div id="stage-wrap">
+    <div id="viewport"></div>
+  </div>
+
+  <div id="controls">
+    <button data-cam="overview" class="active">Overview</button>
+    <button data-cam="desk_corner">Desk/CRT</button>
+    <button data-cam="doorway">Doorway</button>
+    <button data-cam="low_angle">Low</button>
+    <button id="nudge-btn">Nudge Selected (+0.15m X)</button>
+    <button id="undo-btn">Undo</button>
+    <button id="dim-btn">Toggle Dim Lights</button>
+    <div id="status">Tap any object to select. 1-finger drag to orbit, 2-finger pinch to zoom.</div>
+  </div>
+
+  <!-- CLASSIC NON-MODULE BOOT GUARD -->
+  <script>
+    (function () {
+      const diagEl = document.getElementById('diag-panel');
+      const telEl = document.getElementById('telemetry');
+      const logLines = [];
+      let bootComplete = false;
+      let bootFailed = false;
+      let currentStage = 'Stage 1/5: Pre-flight WebGL test';
+
+      function renderDiag(mode) {
+        if (mode) diagEl.className = mode;
+        diagEl.innerHTML = logLines.join('<br>');
+      }
+
+      window.__bootLog = function (msg) {
+        logLines.push(msg);
+        renderDiag();
+      };
+
+      window.__setStage = function (stageText) {
+        if (bootFailed) return;
+        currentStage = stageText;
+        telEl.textContent = stageText;
+        window.__bootLog('[STAGE] ' + stageText);
+      };
+
+      window.__bootFail = function (title, detail) {
+        if (bootFailed) return;
+        bootFailed = true;
+        clearTimeout(timeoutId);
+        telEl.textContent = 'BOOT FAILED at ' + currentStage;
+        window.__bootLog('<strong style="color:#ff7b72">[FAILED] ' + title + '</strong>');
+        if (detail) window.__bootLog(String(detail).replace(/</g, '&lt;'));
+        renderDiag('error');
+      };
+
+      window.__bootSuccess = function () {
+        if (bootFailed) return;
+        bootComplete = true;
+        clearTimeout(timeoutId);
+        window.__bootLog('<strong style="color:#3fb950">[OK] First retro 3D frame rendered!</strong>');
+        diagEl.className = 'ok hidden';
+      };
+
+      document.getElementById('toggle-diag').onclick = function () {
+        diagEl.classList.toggle('hidden');
+      };
+
+      window.addEventListener('error', function (e) {
+        const src = e.filename || (e.target && (e.target.src || e.target.href)) || 'module/import';
+        window.__bootFail('Runtime or Module Load Error', (e.message || 'Failed to load resource') + ' | Source: ' + src);
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (e) {
+        const msg = (e.reason && (e.reason.message || String(e.reason))) || 'Unhandled promise rejection';
+        window.__bootFail('Async / Module Rejection', msg);
+      });
+
+      window.__bootLog('Origin: ' + window.location.origin + ' | Protocol: ' + window.location.protocol + ' | Online: ' + navigator.onLine);
+      if (window.location.protocol === 'content:' || window.location.protocol === 'file:' || window.location.origin === 'null') {
+        window.__bootLog('<span style="color:#f2cc60">[WARN] Opened from local file/Downloads (' + window.location.protocol + '). Self-contained bundle avoids local ./src/ CORS, though external Three.js CDN still requires network access.</span>');
+      }
+
+      try {
+        const c = document.createElement('canvas');
+        c.width = 32; c.height = 32;
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) {
+          window.__bootFail('WebGL Unsupported', 'Browser returned null for both webgl2 and webgl.');
+        } else {
+          const ver = gl.getParameter(gl.VERSION);
+          const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'hidden';
+
+          const vs = gl.createShader(gl.VERTEX_SHADER);
+          gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }');
+          gl.compileShader(vs);
+          const fs = gl.createShader(gl.FRAGMENT_SHADER);
+          gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor=vec4(1.0); }');
+          gl.compileShader(fs);
+          const ok = gl.getShaderParameter(vs, gl.COMPILE_STATUS) && gl.getShaderParameter(fs, gl.COMPILE_STATUS);
+          if (!ok) {
+            window.__bootFail('Pre-Flight Shader Error', gl.getShaderInfoLog(vs) + ' ' + gl.getShaderInfoLog(fs));
+          } else {
+            window.__bootLog('WebGL OK: ' + ver + ' | GPU: ' + gpu + ' | MaxTex: ' + maxTex);
+            window.__setStage('Stage 2/5: Loading Three.js CDN...');
+          }
+          const lose = gl.getExtension('WEBGL_lose_context');
+          if (lose) lose.loseContext();
+        }
+      } catch (err) {
+        window.__bootFail('Pre-Flight WebGL Exception', err.message);
+      }
+
+      const timeoutId = setTimeout(function () {
+        if (!bootComplete && !bootFailed) {
+          window.__bootFail(
+            'Startup Timeout (8s) at ' + currentStage,
+            'Three.js CDN or module initialization never completed. Check internet connection or CDN access (cdn.jsdelivr.net).'
+          );
+        }
+      }, 8000);
+    })();
+  </script>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    try {
+      window.__setStage('Stage 2/5: Loading Three.js CDN & OrbitControls...');
+      const [THREE, { OrbitControls }] = await Promise.all([
+        import('three'),
+        import('three/addons/controls/OrbitControls.js')
+      ]);
+
+      window.__setStage('Stage 3/5: Initializing bundled modules (schema, preset, store, textures)...');
+
+      // =====================================================
+      // BUNDLED MODULE 1: src/schema.js
+      // =====================================================
+      const __schema = (() => {
+        const SCHEMA_VERSION = 1;
+        const BUNDLE_VERSION = 1;
+        const ALLOWED_PROFILES = ['performance', 'balanced'];
+        const ALLOWED_ASPECTS = ['4:3', '9:16'];
+        const ALLOWED_CATEGORIES = ['architecture', 'furniture', 'electronics', 'decor', 'clutter', 'lighting_prop'];
+        const ALLOWED_ARCHETYPES = [
+          'room_shell', 'door', 'window_blinds', 'wardrobe', 'bed', 'nightstand', 'desk',
+          'desk_chair', 'rug', 'crt_monitor', 'pc_tower', 'keyboard', 'mouse', 'boombox',
+          'lava_lamp', 'desk_lamp', 'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan',
+          'poster', 'floor_papers'
+        ];
+        const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile'];
+        const ID_REGEX = /^[a-zA-Z0-9_-]{2,48}$/;
+        const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+        const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+        const isVec3 = (v, min = -500, max = 500) =>
+          Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max);
+        const isHexColor = (v) => typeof v === 'string' && HEX_COLOR_REGEX.test(v);
+
+        function validateSceneObject(obj, indexLabel = 'object') {
+          const errors = [];
+          if (!isPlainObject(obj)) return [`${indexLabel}: must be an object.`];
+          if (typeof obj.id !== 'string' || !ID_REGEX.test(obj.id)) errors.push(`${indexLabel}.id: must match ${ID_REGEX}.`);
+          if (typeof obj.name !== 'string' || obj.name.trim().length === 0) errors.push(`${indexLabel}.name: non-empty string required.`);
+          if (!ALLOWED_CATEGORIES.includes(obj.category)) errors.push(`${indexLabel}.category: invalid "${obj.category}".`);
+          if (!ALLOWED_ARCHETYPES.includes(obj.archetype)) errors.push(`${indexLabel}.archetype: unsupported "${obj.archetype}".`);
+          if (!isPlainObject(obj.transform)) {
+            errors.push(`${indexLabel}.transform: required object.`);
+          } else {
+            if (!isVec3(obj.transform.pos, -100, 100)) errors.push(`${indexLabel}.transform.pos: invalid.`);
+            if (!isVec3(obj.transform.rot, -Math.PI * 4, Math.PI * 4)) errors.push(`${indexLabel}.transform.rot: invalid.`);
+            if (!isVec3(obj.transform.scale, 0.05, 25)) errors.push(`${indexLabel}.transform.scale: invalid.`);
+          }
+          if (!isPlainObject(obj.material)) {
+            errors.push(`${indexLabel}.material: required object.`);
+          } else {
+            if (!isHexColor(obj.material.color)) errors.push(`${indexLabel}.material.color: must be #RRGGBB.`);
+            if (obj.material.secondaryColor !== undefined && !isHexColor(obj.material.secondaryColor)) errors.push(`${indexLabel}.material.secondaryColor: invalid hex.`);
+            if (obj.material.emissive !== undefined && !isHexColor(obj.material.emissive)) errors.push(`${indexLabel}.material.emissive: invalid hex.`);
+            if (obj.material.roughness !== undefined && (typeof obj.material.roughness !== 'number' || obj.material.roughness < 0 || obj.material.roughness > 1)) {
+              errors.push(`${indexLabel}.material.roughness: must be 0..1.`);
+            }
+          }
+          if (obj.contactShadow !== undefined && typeof obj.contactShadow !== 'boolean') errors.push(`${indexLabel}.contactShadow: must be boolean.`);
+          if (obj.props !== undefined && !isPlainObject(obj.props)) errors.push(`${indexLabel}.props: must be object.`);
+          return errors;
+        }
+
+        function validateLighting(lighting) {
+          const errors = [];
+          if (!isPlainObject(lighting)) return ['lighting: required object.'];
+          if (!isHexColor(lighting.ambientColor)) errors.push('lighting.ambientColor: #RRGGBB required.');
+          if (typeof lighting.ambientIntensity !== 'number' || lighting.ambientIntensity < 0 || lighting.ambientIntensity > 5) errors.push('lighting.ambientIntensity: must be 0..5.');
+          if (!isPlainObject(lighting.keyLight)) errors.push('lighting.keyLight: required.');
+          else {
+            if (!isVec3(lighting.keyLight.pos, -50, 50)) errors.push('lighting.keyLight.pos: invalid.');
+            if (!isHexColor(lighting.keyLight.color)) errors.push('lighting.keyLight.color: invalid.');
+            if (typeof lighting.keyLight.intensity !== 'number' || lighting.keyLight.intensity < 0 || lighting.keyLight.intensity > 10) errors.push('lighting.keyLight.intensity: 0..10.');
+          }
+          if (!isPlainObject(lighting.accentLight)) errors.push('lighting.accentLight: required.');
+          else {
+            if (!isVec3(lighting.accentLight.pos, -50, 50)) errors.push('lighting.accentLight.pos: invalid.');
+            if (!isHexColor(lighting.accentLight.color)) errors.push('lighting.accentLight.color: invalid.');
+            if (typeof lighting.accentLight.intensity !== 'number' || lighting.accentLight.intensity < 0 || lighting.accentLight.intensity > 10) errors.push('lighting.accentLight.intensity: 0..10.');
+            if (typeof lighting.accentLight.enabled !== 'boolean') errors.push('lighting.accentLight.enabled: boolean required.');
+          }
+          if (!isPlainObject(lighting.fog)) errors.push('lighting.fog: required.');
+          else {
+            if (!isHexColor(lighting.fog.color)) errors.push('lighting.fog.color: invalid.');
+            if (typeof lighting.fog.near !== 'number' || lighting.fog.near < 0) errors.push('lighting.fog.near: >= 0.');
+            if (typeof lighting.fog.far !== 'number' || lighting.fog.far <= lighting.fog.near) errors.push('lighting.fog.far: > near.');
+          }
+          return errors;
+        }
+
+        function validateCameraPreset(cam, keyName = 'camera') {
+          const errors = [];
+          if (!isPlainObject(cam)) return [`${keyName}: must be an object.`];
+          if (typeof cam.id !== 'string' || !ID_REGEX.test(cam.id)) errors.push(`${keyName}.id: invalid.`);
+          if (typeof cam.label !== 'string' || !cam.label.trim()) errors.push(`${keyName}.label: required.`);
+          if (!isVec3(cam.pos, -100, 100)) errors.push(`${keyName}.pos: invalid.`);
+          if (!isVec3(cam.target, -100, 100)) errors.push(`${keyName}.target: invalid.`);
+          if (typeof cam.fov !== 'number' || cam.fov < 20 || cam.fov > 100) errors.push(`${keyName}.fov: 20..100.`);
+          return errors;
+        }
+
+        function validateSceneDocument(doc) {
+          const errors = [];
+          if (!isPlainObject(doc)) return { valid: false, errors: ['SceneDocument must be a JSON object.'] };
+          if (doc.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion must be ${SCHEMA_VERSION}.`);
+          if (!isPlainObject(doc.meta)) errors.push('meta: required.');
+          else {
+            if (typeof doc.meta.id !== 'string' || !ID_REGEX.test(doc.meta.id)) errors.push('meta.id: invalid.');
+            if (typeof doc.meta.name !== 'string' || !doc.meta.name.trim()) errors.push('meta.name: required.');
+            if (!ALLOWED_ASPECTS.includes(doc.meta.aspect)) errors.push('meta.aspect: invalid.');
+          }
+          if (!ALLOWED_PROFILES.includes(doc.renderProfile)) errors.push('renderProfile: invalid.');
+          errors.push(...validateLighting(doc.lighting));
+          if (!isPlainObject(doc.cameras) || !isPlainObject(doc.cameras.presets)) errors.push('cameras: invalid.');
+          else {
+            const presetKeys = Object.keys(doc.cameras.presets);
+            if (!presetKeys.length) errors.push('cameras.presets: empty.');
+            presetKeys.forEach((k) => errors.push(...validateCameraPreset(doc.cameras.presets[k], `cameras.presets.${k}`)));
+            if (typeof doc.cameras.activeId !== 'string' || !doc.cameras.presets[doc.cameras.activeId]) errors.push('cameras.activeId: missing preset.');
+          }
+          if (!Array.isArray(doc.objects) || !doc.objects.length) errors.push('objects: non-empty array required.');
+          else {
+            const seen = new Set();
+            doc.objects.forEach((obj, idx) => {
+              errors.push(...validateSceneObject(obj, `objects[${idx}]`));
+              if (obj && typeof obj.id === 'string') {
+                if (seen.has(obj.id)) errors.push(`objects[${idx}].id: duplicate ID "${obj.id}".`);
+                seen.add(obj.id);
+              }
+            });
+          }
+          return { valid: errors.length === 0, errors };
+        }
+
+        function validatePatch(patch, currentDoc) {
+          const errors = [];
+          if (!isPlainObject(patch) || !Array.isArray(patch.ops) || !patch.ops.length) {
+            return { valid: false, errors: ['Patch must have non-empty ops array.'] };
+          }
+          const existingIds = new Set((currentDoc?.objects || []).map((o) => o.id));
+          patch.ops.forEach((opItem, idx) => {
+            const p = `ops[${idx}]`;
+            if (!isPlainObject(opItem) || !ALLOWED_PATCH_OPS.includes(opItem.op)) {
+              errors.push(`${p}.op: invalid.`); return;
+            }
+            if (opItem.op === 'add') {
+              errors.push(...validateSceneObject(opItem.object, `${p}.object`));
+              if (opItem.object && existingIds.has(opItem.object.id)) errors.push(`${p}: duplicate ID "${opItem.object.id}".`);
+              else if (opItem.object?.id) existingIds.add(opItem.object.id);
+            }
+            if (opItem.op === 'update') {
+              if (typeof opItem.id !== 'string' || !existingIds.has(opItem.id)) errors.push(`${p}.id: "${opItem.id}" not found.`);
+              if (!isPlainObject(opItem.changes)) errors.push(`${p}.changes: required.`);
+              else if ('id' in opItem.changes || 'archetype' in opItem.changes) errors.push(`${p}.changes: immutable id/archetype.`);
+            }
+            if (opItem.op === 'remove') {
+              if (typeof opItem.id !== 'string' || !existingIds.has(opItem.id)) errors.push(`${p}.id: "${opItem.id}" not found.`);
+              else if (opItem.id === 'room_shell_01') errors.push(`${p}.id: "room_shell_01" protected.`);
+              else existingIds.delete(opItem.id);
+            }
+            if (opItem.op === 'setLighting' && !isPlainObject(opItem.changes)) errors.push(`${p}.changes: required.`);
+            if (opItem.op === 'setCamera') {
+              if (typeof opItem.cameraId !== 'string' || !ID_REGEX.test(opItem.cameraId)) errors.push(`${p}.cameraId: invalid.`);
+              if (opItem.camera !== undefined) errors.push(...validateCameraPreset(opItem.camera, `${p}.camera`));
+            }
+            if (opItem.op === 'setRenderProfile' && !ALLOWED_PROFILES.includes(opItem.profile)) errors.push(`${p}.profile: invalid.`);
+          });
+          return { valid: errors.length === 0, errors };
+        }
+
+        function validateProjectBundle(bundle) {
+          const errors = [];
+          if (!isPlainObject(bundle) || bundle.bundleVersion !== BUNDLE_VERSION) errors.push('Invalid bundleVersion.');
+          const active = validateSceneDocument(bundle?.activeScene);
+          if (!active.valid) errors.push(...active.errors.map((e) => `activeScene.${e}`));
+          if (!Array.isArray(bundle?.snapshots)) errors.push('snapshots: array required.');
+          else {
+            bundle.snapshots.forEach((s, i) => {
+              if (!isPlainObject(s) || typeof s.name !== 'string' || !s.name.trim()) errors.push(`snapshots[${i}]: missing name.`);
+              else {
+                const r = validateSceneDocument(s.scene);
+                if (!r.valid) errors.push(...r.errors.map((e) => `snapshots[${i}].scene.${e}`));
+              }
+            });
+          }
+          return { valid: errors.length === 0, errors };
+        }
+
+        return {
+          SCHEMA_VERSION, BUNDLE_VERSION, ALLOWED_PROFILES, ALLOWED_ASPECTS,
+          ALLOWED_CATEGORIES, ALLOWED_ARCHETYPES, ALLOWED_PATCH_OPS,
+          validateSceneObject, validateLighting, validateCameraPreset,
+          validateSceneDocument, validatePatch, validateProjectBundle
+        };
+      })();
+
+      // =====================================================
+      // BUNDLED MODULE 2: src/bedroomPreset.js
+      // =====================================================
+      const __bedroomPreset = (() => {
+        const { SCHEMA_VERSION } = __schema;
+        function createStarterBedroomScene() {
+          const now = new Date().toISOString();
+          return {
+            schemaVersion: SCHEMA_VERSION,
+            meta: { id: 'bedroom_2002_v1', name: 'Early-2000s Teen Bedroom (PS1 Test)', aspect: '4:3', createdAt: now, updatedAt: now },
+            renderProfile: 'balanced',
+            lighting: {
+              ambientColor: '#293545', ambientIntensity: 0.72,
+              keyLight: { pos: [0.0, 2.55, -0.1], color: '#ffe2b0', intensity: 1.65 },
+              accentLight: { pos: [2.25, 1.25, -1.45], color: '#ffaa55', intensity: 1.15, enabled: true },
+              fog: { color: '#070a0f', near: 3.8, far: 12.5 }
+            },
+            cameras: {
+              activeId: 'overview',
+              presets: {
+                overview: { id: 'overview', label: 'Room Overview', pos: [-2.15, 2.32, 2.05], target: [0.35, 0.85, -0.65], fov: 50 },
+                desk_corner: { id: 'desk_corner', label: 'Desk & CRT Corner', pos: [0.42, 1.38, -0.15], target: [1.72, 0.96, -1.78], fov: 46 },
+                doorway: { id: 'doorway', label: 'Doorway View', pos: [-2.05, 1.55, 1.55], target: [0.65, 0.92, -0.95], fov: 52 },
+                low_angle: { id: 'low_angle', label: 'Low Floor Angle', pos: [0.15, 0.36, 1.38], target: [-0.25, 1.12, -1.55], fov: 54 }
+              }
+            },
+            objects: [
+              { id: 'room_shell_01', name: 'Bedroom Shell', category: 'architecture', archetype: 'room_shell', transform: { pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#334d52', secondaryColor: '#261c15', textureId: 'plaster_teal', roughness: 0.92 }, contactShadow: false, props: { width: 5.2, height: 2.8, depth: 4.6, ceilingColor: '#222b2e', baseboardColor: '#1b1410' } },
+              { id: 'door_01', name: 'Bedroom Door', category: 'architecture', archetype: 'door', transform: { pos: [-2.56, 0, 1.35], rot: [0, 1.5708, 0], scale: [1, 1, 1] }, material: { color: '#4c3222', secondaryColor: '#c2a65c', textureId: 'wood_dark', roughness: 0.78 }, contactShadow: false, props: { width: 0.92, height: 2.08, depth: 0.08 } },
+              { id: 'window_blinds_01', name: 'Window & Venetian Blinds', category: 'architecture', archetype: 'window_blinds', transform: { pos: [2.56, 1.05, 0.28], rot: [0, -1.5708, 0], scale: [1, 1, 1] }, material: { color: '#1a1e24', secondaryColor: '#5c7ea8', emissive: '#1e324a', roughness: 0.65 }, contactShadow: false, props: { width: 1.35, height: 1.15, slatCount: 11, openAmount: 0.25 } },
+              { id: 'wardrobe_01', name: 'Wooden Wardrobe', category: 'furniture', archetype: 'wardrobe', transform: { pos: [-1.95, 0, -1.85], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#4d311f', secondaryColor: '#1e130c', textureId: 'wood_oak', roughness: 0.76 }, contactShadow: true, props: { width: 1.1, height: 2.05, depth: 0.7, slightlyAjar: true } },
+              { id: 'bed_01', name: 'Single Bed', category: 'furniture', archetype: 'bed', transform: { pos: [-0.45, 0, -1.25], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#4a5448', secondaryColor: '#452c1d', textureId: 'fabric_olive', roughness: 0.9 }, contactShadow: true, props: { width: 1.15, height: 0.58, depth: 2.0, pillowColor: '#b7b9ad' } },
+              { id: 'nightstand_01', name: 'Bedside Nightstand', category: 'furniture', archetype: 'nightstand', transform: { pos: [0.48, 0, -1.98], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#4a2f1e', secondaryColor: '#261810', textureId: 'wood_dark', roughness: 0.8 }, contactShadow: true, props: { width: 0.52, height: 0.56, depth: 0.46, drawers: 2 } },
+              { id: 'desk_01', name: 'Computer Desk', category: 'furniture', archetype: 'desk', transform: { pos: [1.68, 0, -1.78], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#6b533b', secondaryColor: '#2d231a', textureId: 'wood_laminate', roughness: 0.72 }, contactShadow: true, props: { width: 1.6, height: 0.76, depth: 0.85 } },
+              { id: 'desk_chair_01', name: 'Study Chair', category: 'furniture', archetype: 'desk_chair', transform: { pos: [1.52, 0, -1.02], rot: [0, 2.92, 0], scale: [1, 1, 1] }, material: { color: '#782f2a', secondaryColor: '#1f2024', roughness: 0.82 }, contactShadow: true, props: { width: 0.54, height: 0.92, depth: 0.54 } },
+              { id: 'rug_01', name: 'Worn Bedroom Rug', category: 'decor', archetype: 'rug', transform: { pos: [0.05, 0.01, 0.35], rot: [0, 0.04, 0], scale: [1, 1, 1] }, material: { color: '#6b6458', secondaryColor: '#3d3731', textureId: 'rug_weave', roughness: 0.96 }, contactShadow: false, props: { width: 2.1, height: 0.02, depth: 1.7 } },
+              { id: 'wall_shelf_01', name: 'Wall Shelf & VHS Stack', category: 'furniture', archetype: 'wall_shelf', transform: { pos: [2.46, 1.55, -0.88], rot: [0, -1.5708, 0], scale: [1, 1, 1] }, material: { color: '#422e21', secondaryColor: '#1b1d24', roughness: 0.8 }, contactShadow: false, props: { width: 0.95, depth: 0.24, mediaCount: 7 } },
+              { id: 'crt_monitor_01', name: 'Beige CRT Monitor', category: 'electronics', archetype: 'crt_monitor', transform: { pos: [1.55, 0.76, -1.92], rot: [0, -0.08, 0], scale: [1, 1, 1] }, material: { color: '#afa690', secondaryColor: '#0e2414', emissive: '#2fa84f', textureId: 'crt_dos', roughness: 0.6 }, contactShadow: true, props: { screenOn: true, screenText: 'C:\\> SCANNING...' } },
+              { id: 'pc_tower_01', name: 'Desktop PC Tower', category: 'electronics', archetype: 'pc_tower', transform: { pos: [2.22, 0.76, -1.88], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#a89f89', secondaryColor: '#2b2b2b', emissive: '#47d15a', roughness: 0.65 }, contactShadow: true, props: { width: 0.22, height: 0.44, depth: 0.44, powerLed: true } },
+              { id: 'keyboard_01', name: 'Mechanical Keyboard', category: 'electronics', archetype: 'keyboard', transform: { pos: [1.55, 0.76, -1.52], rot: [0, -0.05, 0], scale: [1, 1, 1] }, material: { color: '#b5ac96', secondaryColor: '#454139', roughness: 0.72 }, contactShadow: false, props: { width: 0.44, depth: 0.16 } },
+              { id: 'mouse_01', name: 'Ball Mouse & Pad', category: 'electronics', archetype: 'mouse', transform: { pos: [1.92, 0.76, -1.54], rot: [0, 0.12, 0], scale: [1, 1, 1] }, material: { color: '#b3aa96', secondaryColor: '#1f2c42', roughness: 0.7 }, contactShadow: false, props: { padWidth: 0.22, padDepth: 0.2 } },
+              { id: 'boombox_01', name: 'Cassette Boombox', category: 'electronics', archetype: 'boombox', transform: { pos: [0.42, 0.56, -1.98], rot: [0, 0.2, 0], scale: [1, 1, 1] }, material: { color: '#274263', secondaryColor: '#14171c', roughness: 0.55 }, contactShadow: true, props: { width: 0.36, height: 0.18, depth: 0.15 } },
+              { id: 'lava_lamp_01', name: 'Amber Lava Lamp', category: 'lighting_prop', archetype: 'lava_lamp', transform: { pos: [0.66, 0.56, -2.06], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#7a2518', secondaryColor: '#222429', emissive: '#ff5c26', roughness: 0.35 }, contactShadow: false, props: { height: 0.32 } },
+              { id: 'desk_lamp_01', name: 'Desk Study Lamp', category: 'lighting_prop', archetype: 'desk_lamp', transform: { pos: [2.32, 0.76, -1.48], rot: [0, -0.75, 0], scale: [1, 1, 1] }, material: { color: '#2a2e36', secondaryColor: '#ffe0a3', emissive: '#ffca6b', roughness: 0.48 }, contactShadow: true, props: { isOn: true } },
+              { id: 'ceiling_fan_01', name: 'Ceiling Fan & Dome Light', category: 'lighting_prop', archetype: 'ceiling_fan', transform: { pos: [0, 2.78, -0.1], rot: [0, 0.4, 0], scale: [1, 1, 1] }, material: { color: '#23262b', secondaryColor: '#ffebc2', emissive: '#ffd285', roughness: 0.5 }, contactShadow: false, props: { bladeRadius: 0.68, bladeCount: 4, lightOn: true } },
+              { id: 'corkboard_01', name: 'Pinned Clue Corkboard', category: 'decor', archetype: 'corkboard', transform: { pos: [1.58, 1.48, -2.26], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#8a623c', secondaryColor: '#3d2817', roughness: 0.9 }, contactShadow: false, props: { width: 0.78, height: 0.52, noteCount: 5 } },
+              { id: 'poster_01', name: 'Grunge Band Poster', category: 'decor', archetype: 'poster', transform: { pos: [-0.55, 1.52, -2.27], rot: [0, 0, -0.02], scale: [1, 1, 1] }, material: { color: '#b59d38', secondaryColor: '#171717', textureId: 'poster_grunge', roughness: 0.85 }, contactShadow: false, props: { width: 0.56, height: 0.76, title: 'NEVERMIND_91' } },
+              { id: 'poster_02', name: 'Cult Film Poster', category: 'decor', archetype: 'poster', transform: { pos: [0.35, 1.58, -2.27], rot: [0, 0, 0.015], scale: [1, 1, 1] }, material: { color: '#9e2a24', secondaryColor: '#121212', textureId: 'poster_film', roughness: 0.85 }, contactShadow: false, props: { width: 0.54, height: 0.76, title: 'FICTION_94' } },
+              { id: 'poster_03', name: 'Hip-Hop Album Poster', category: 'decor', archetype: 'poster', transform: { pos: [-2.57, 1.55, -0.85], rot: [0, 1.5708, 0], scale: [1, 1, 1] }, material: { color: '#8f2c26', secondaryColor: '#e0d6c5', textureId: 'poster_album', roughness: 0.85 }, contactShadow: false, props: { width: 0.56, height: 0.56, title: 'WESTCOAST_88' } },
+              { id: 'poster_04', name: 'Retro Sci-Fi Poster', category: 'decor', archetype: 'poster', transform: { pos: [-2.57, 1.52, 0.12], rot: [0, 1.5708, -0.01], scale: [1, 1, 1] }, material: { color: '#274d6e', secondaryColor: '#d9a441', textureId: 'poster_scifi', roughness: 0.85 }, contactShadow: false, props: { width: 0.54, height: 0.76, title: 'ORBIT_99' } },
+              { id: 'poster_05', name: 'Racing Poster', category: 'decor', archetype: 'poster', transform: { pos: [2.57, 1.62, 1.45], rot: [0, -1.5708, 0], scale: [1, 1, 1] }, material: { color: '#9c7844', secondaryColor: '#1c1d21', textureId: 'poster_car', roughness: 0.85 }, contactShadow: false, props: { width: 0.62, height: 0.8, title: 'TURBO_89' } },
+              { id: 'coffee_mug_01', name: 'Ceramic Coffee Mug', category: 'clutter', archetype: 'coffee_mug', transform: { pos: [1.08, 0.76, -1.56], rot: [0, 0.6, 0], scale: [1, 1, 1] }, material: { color: '#c9c2b2', secondaryColor: '#2b1b12', roughness: 0.55 }, contactShadow: false, props: { radius: 0.045, height: 0.1 } },
+              { id: 'floor_papers_01', name: 'Scattered Floor Papers', category: 'clutter', archetype: 'floor_papers', transform: { pos: [0.98, 0.01, -0.35], rot: [0, 0.35, 0], scale: [1, 1, 1] }, material: { color: '#c4bcab', secondaryColor: '#424242', roughness: 0.92 }, contactShadow: false, props: { sheetCount: 4 } }
+            ]
+          };
+        }
+        return { createStarterBedroomScene };
+      })();
+
+      // =====================================================
+      // BUNDLED MODULE 3: src/store.js
+      // =====================================================
+      const __store = (() => {
+        const { BUNDLE_VERSION, validateSceneDocument, validatePatch, validateProjectBundle } = __schema;
+        const cloneJSON = (data) => JSON.parse(JSON.stringify(data));
+        const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+        function deepMerge(target, source) {
+          const out = cloneJSON(target);
+          for (const key of Object.keys(source)) {
+            const srcVal = source[key];
+            if (isPlainObject(srcVal) && isPlainObject(out[key])) out[key] = deepMerge(out[key], srcVal);
+            else out[key] = cloneJSON(srcVal);
+          }
+          return out;
+        }
+        const valuesEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        function diffFlatFields(beforeObj, afterObj, prefix = '') {
+          const diffs = [];
+          const keys = new Set([...Object.keys(beforeObj || {}), ...Object.keys(afterObj || {})]);
+          for (const key of keys) {
+            const path = prefix ? `${prefix}.${key}` : key;
+            const prevVal = beforeObj?.[key], nextVal = afterObj?.[key];
+            if (isPlainObject(prevVal) && isPlainObject(nextVal)) diffs.push(...diffFlatFields(prevVal, nextVal, path));
+            else if (!valuesEqual(prevVal, nextVal)) diffs.push({ path, before: prevVal, after: nextVal });
+          }
+          return diffs;
+        }
+
+        function buildModificationReport(beforeDoc, afterDoc, { source = 'ai', summary = '' } = {}) {
+          const beforeMap = new Map(beforeDoc.objects.map((o) => [o.id, o]));
+          const afterMap = new Map(afterDoc.objects.map((o) => [o.id, o]));
+          const added = [], modified = [], removed = [], untouchedIds = [];
+
+          for (const [id, nextObj] of afterMap.entries()) {
+            if (!beforeMap.has(id)) added.push({ id, name: nextObj.name, archetype: nextObj.archetype });
+            else {
+              const changedFields = diffFlatFields(beforeMap.get(id), nextObj);
+              if (changedFields.length > 0) modified.push({ id, name: nextObj.name, changedFields });
+              else untouchedIds.push(id);
+            }
+          }
+          for (const [id, prevObj] of beforeMap.entries()) {
+            if (!afterMap.has(id)) removed.push({ id, name: prevObj.name, archetype: prevObj.archetype });
+          }
+          const lightingChanges = diffFlatFields(beforeDoc.lighting, afterDoc.lighting, 'lighting');
+          const cameraChanges = diffFlatFields(beforeDoc.cameras, afterDoc.cameras, 'cameras');
+          const renderProfileChanged = beforeDoc.renderProfile !== afterDoc.renderProfile
+            ? { before: beforeDoc.renderProfile, after: afterDoc.renderProfile } : null;
+
+          const lines = [`SOURCE: ${source.toUpperCase()}${summary ? ` — ${summary}` : ''}`];
+          if (added.length) lines.push(`+ ADDED (${added.length}): ${added.map((a) => `${a.id} [${a.archetype}]`).join(', ')}`);
+          if (modified.length) {
+            lines.push(`~ MODIFIED (${modified.length}):`);
+            modified.forEach((m) => {
+              const fList = m.changedFields.map((f) => `${f.path}: ${JSON.stringify(f.before)} -> ${JSON.stringify(f.after)}`).join(' | ');
+              lines.push(`  • ${m.id}: ${fList}`);
+            });
+          }
+          if (removed.length) lines.push(`- REMOVED (${removed.length}): ${removed.map((r) => r.id).join(', ')}`);
+          if (lightingChanges.length) lines.push(`* LIGHTING: ${lightingChanges.map((c) => `${c.path}: ${JSON.stringify(c.after)}`).join(', ')}`);
+          if (cameraChanges.length) lines.push(`* CAMERAS: ${cameraChanges.map((c) => `${c.path}: ${JSON.stringify(c.after)}`).join(', ')}`);
+          if (renderProfileChanged) lines.push(`* PROFILE: ${renderProfileChanged.before} -> ${renderProfileChanged.after}`);
+          lines.push(`= UNTOUCHED OBJECTS (${untouchedIds.length}): ${untouchedIds.length > 0 ? untouchedIds.join(', ') : 'none'}`);
+
+          return {
+            timestamp: new Date().toISOString(), source, summary, added, modified, removed,
+            lightingChanges, cameraChanges, renderProfileChanged, untouchedIds,
+            untouchedCount: untouchedIds.length, humanReadable: lines.join('\n')
+          };
+        }
+
+        class SceneStore {
+          constructor(initialDoc, { maxHistory = 40 } = {}) {
+            const check = validateSceneDocument(initialDoc);
+            if (!check.valid) throw new Error(`Invalid initial SceneDocument: ${check.errors.join('; ')}`);
+            this._doc = cloneJSON(initialDoc);
+            this._maxHistory = maxHistory;
+            this._undoStack = [];
+            this._redoStack = [];
+            this._snapshots = [];
+            this._listeners = new Map();
+            this._lastReport = null;
+          }
+          getDoc() { return cloneJSON(this._doc); }
+          getObject(id) { const found = this._doc.objects.find((o) => o.id === id); return found ? cloneJSON(found) : null; }
+          getLastReport() { return this._lastReport ? cloneJSON(this._lastReport) : null; }
+          getHistoryState() {
+            return { canUndo: this._undoStack.length > 0, canRedo: this._redoStack.length > 0, undoCount: this._undoStack.length, redoCount: this._redoStack.length };
+          }
+          on(eventName, fn) {
+            if (!this._listeners.has(eventName)) this._listeners.set(eventName, new Set());
+            this._listeners.get(eventName).add(fn);
+            return () => this._listeners.get(eventName)?.delete(fn);
+          }
+          _emit(eventName, payload) {
+            const set = this._listeners.get(eventName);
+            if (!set) return;
+            for (const fn of set) fn(payload);
+          }
+          _emitGranularDiff(beforeDoc, afterDoc, report) {
+            const beforeMap = new Map(beforeDoc.objects.map((o) => [o.id, o]));
+            const afterMap = new Map(afterDoc.objects.map((o) => [o.id, o]));
+            for (const item of report.removed) this._emit('object:removed', { id: item.id, object: cloneJSON(beforeMap.get(item.id)) });
+            for (const item of report.added) this._emit('object:added', { id: item.id, object: cloneJSON(afterMap.get(item.id)) });
+            for (const item of report.modified) this._emit('object:updated', { id: item.id, object: cloneJSON(afterMap.get(item.id)), changedFields: item.changedFields });
+            if (report.lightingChanges.length > 0) this._emit('lighting:changed', { lighting: cloneJSON(afterDoc.lighting) });
+            if (report.cameraChanges.length > 0) this._emit('camera:changed', { cameras: cloneJSON(afterDoc.cameras) });
+            if (report.renderProfileChanged) this._emit('profile:changed', { renderProfile: afterDoc.renderProfile });
+            this._emit('history:changed', this.getHistoryState());
+            this._emit('report:created', { report: cloneJSON(report) });
+          }
+          _pushUndo(prevDoc) {
+            this._undoStack.push(cloneJSON(prevDoc));
+            if (this._undoStack.length > this._maxHistory) this._undoStack.shift();
+          }
+          applyPatch(patch, { source = 'ai', summary = '' } = {}) {
+            const preCheck = validatePatch(patch, this._doc);
+            if (!preCheck.valid) return { ok: false, errors: preCheck.errors };
+            const beforeDoc = cloneJSON(this._doc), nextDoc = cloneJSON(this._doc);
+            for (const opItem of patch.ops) {
+              if (opItem.op === 'add') nextDoc.objects.push(cloneJSON(opItem.object));
+              else if (opItem.op === 'update') {
+                const idx = nextDoc.objects.findIndex((o) => o.id === opItem.id);
+                nextDoc.objects[idx] = deepMerge(nextDoc.objects[idx], opItem.changes);
+              } else if (opItem.op === 'remove') nextDoc.objects = nextDoc.objects.filter((o) => o.id !== opItem.id);
+              else if (opItem.op === 'setLighting') nextDoc.lighting = deepMerge(nextDoc.lighting, opItem.changes);
+              else if (opItem.op === 'setCamera') {
+                if (opItem.camera) nextDoc.cameras.presets[opItem.cameraId] = cloneJSON(opItem.camera);
+                if (opItem.setActive === true || !opItem.camera) nextDoc.cameras.activeId = opItem.cameraId;
+              } else if (opItem.op === 'setRenderProfile') nextDoc.renderProfile = opItem.profile;
+            }
+            nextDoc.meta.updatedAt = new Date().toISOString();
+            const postCheck = validateSceneDocument(nextDoc);
+            if (!postCheck.valid) return { ok: false, errors: postCheck.errors };
+            const report = buildModificationReport(beforeDoc, nextDoc, { source, summary: summary || patch.summary || '' });
+            this._pushUndo(beforeDoc);
+            this._redoStack = [];
+            this._doc = nextDoc;
+            this._lastReport = report;
+            this._emitGranularDiff(beforeDoc, nextDoc, report);
+            return { ok: true, report, doc: this.getDoc() };
+          }
+          nudgeObject(id, { posDelta, rotDelta, scaleDelta } = {}) {
+            const current = this.getObject(id);
+            if (!current) return { ok: false, errors: [`Object "${id}" not found.`] };
+            const transform = {};
+            if (posDelta) transform.pos = current.transform.pos.map((v, i) => Number((v + posDelta[i]).toFixed(4)));
+            if (rotDelta) transform.rot = current.transform.rot.map((v, i) => Number((v + rotDelta[i]).toFixed(4)));
+            if (scaleDelta) transform.scale = current.transform.scale.map((v, i) => Number(Math.max(0.05, v + scaleDelta[i]).toFixed(4)));
+            return this.applyPatch({ ops: [{ op: 'update', id, changes: { transform } }] }, { source: 'ui', summary: `Nudge ${id}` });
+          }
+          undo() {
+            if (this._undoStack.length === 0) return { ok: false, errors: ['Nothing to undo.'] };
+            const beforeDoc = cloneJSON(this._doc), prevDoc = this._undoStack.pop();
+            this._redoStack.push(beforeDoc);
+            this._doc = prevDoc;
+            const report = buildModificationReport(beforeDoc, prevDoc, { source: 'undo', summary: 'Undo step' });
+            this._lastReport = report;
+            this._emitGranularDiff(beforeDoc, prevDoc, report);
+            return { ok: true, report, doc: this.getDoc() };
+          }
+          redo() {
+            if (this._redoStack.length === 0) return { ok: false, errors: ['Nothing to redo.'] };
+            const beforeDoc = cloneJSON(this._doc), nextDoc = this._redoStack.pop();
+            this._pushUndo(beforeDoc);
+            this._doc = nextDoc;
+            const report = buildModificationReport(beforeDoc, nextDoc, { source: 'redo', summary: 'Redo step' });
+            this._lastReport = report;
+            this._emitGranularDiff(beforeDoc, nextDoc, report);
+            return { ok: true, report, doc: this.getDoc() };
+          }
+          saveSnapshot(name, note = '') {
+            const cleanName = String(name || '').trim();
+            if (!cleanName) return { ok: false, errors: ['Snapshot name is required.'] };
+            const snap = { id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: cleanName, note: String(note || ''), createdAt: new Date().toISOString(), scene: cloneJSON(this._doc) };
+            this._snapshots.unshift(snap);
+            this._emit('snapshots:changed', this.listSnapshots());
+            return { ok: true, snapshot: cloneJSON(snap) };
+          }
+          listSnapshots() { return this._snapshots.map((s) => ({ id: s.id, name: s.name, note: s.note, createdAt: s.createdAt, objectCount: s.scene.objects.length })); }
+          restoreSnapshot(snapshotId) {
+            const snap = this._snapshots.find((s) => s.id === snapshotId);
+            if (!snap) return { ok: false, errors: [`Snapshot "${snapshotId}" not found.`] };
+            const beforeDoc = cloneJSON(this._doc), restoredDoc = cloneJSON(snap.scene);
+            const check = validateSceneDocument(restoredDoc);
+            if (!check.valid) return { ok: false, errors: check.errors };
+            this._pushUndo(beforeDoc);
+            this._redoStack = [];
+            this._doc = restoredDoc;
+            const report = buildModificationReport(beforeDoc, restoredDoc, { source: 'snapshot', summary: `Restored "${snap.name}"` });
+            this._lastReport = report;
+            this._emitGranularDiff(beforeDoc, restoredDoc, report);
+            return { ok: true, report, doc: this.getDoc() };
+          }
+          deleteSnapshot(snapshotId) {
+            const beforeLen = this._snapshots.length;
+            this._snapshots = this._snapshots.filter((s) => s.id !== snapshotId);
+            if (this._snapshots.length === beforeLen) return { ok: false };
+            this._emit('snapshots:changed', this.listSnapshots());
+            return { ok: true };
+          }
+          exportBundle() { return { bundleVersion: BUNDLE_VERSION, exportedAt: new Date().toISOString(), activeScene: cloneJSON(this._doc), snapshots: cloneJSON(this._snapshots) }; }
+          loadBundle(bundle) {
+            const check = validateProjectBundle(bundle);
+            if (!check.valid) return { ok: false, errors: check.errors };
+            this._doc = cloneJSON(bundle.activeScene);
+            this._snapshots = cloneJSON(bundle.snapshots);
+            this._undoStack = [];
+            this._redoStack = [];
+            this._lastReport = null;
+            this._emit('scene:loaded', { doc: this.getDoc() });
+            this._emit('snapshots:changed', this.listSnapshots());
+            this._emit('history:changed', this.getHistoryState());
+            return { ok: true, doc: this.getDoc() };
+          }
+        }
+        return { buildModificationReport, SceneStore };
+      })();
+
+      // =====================================================
+      // BUNDLED MODULE 4: src/textures.js
+      // =====================================================
+      const __textures = (() => {
+        function makeCanvas(w, h) {
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          return c;
+        }
+        class RetroTextureLibrary {
+          constructor() { this._cache = new Map(); }
+          get(key, builderFn, { repeat = [1, 1] } = {}) {
+            const cacheKey = `${key}_${repeat[0]}x${repeat[1]}`;
+            if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
+            const tex = new THREE.CanvasTexture(builderFn());
+            tex.magFilter = THREE.NearestFilter;
+            tex.minFilter = THREE.NearestFilter;
+            tex.generateMipmaps = false;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(repeat[0], repeat[1]);
+            tex.needsUpdate = true;
+            this._cache.set(cacheKey, tex);
+            return tex;
+          }
+          getContactShadowTexture() {
+            if (this._cache.has('__contact_shadow')) return this._cache.get('__contact_shadow');
+            const c = makeCanvas(64, 64), ctx = c.getContext('2d');
+            const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+            grad.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+            grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.28)');
+            grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+            ctx.fillStyle = grad; ctx.fillRect(0, 0, 64, 64);
+            const tex = new THREE.CanvasTexture(c);
+            tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false;
+            this._cache.set('__contact_shadow', tex);
+            return tex;
+          }
+          getPlasterWall(baseHex = '#334d52', repeat = [3, 2]) {
+            return this.get(`plaster_${baseHex}`, () => {
+              const c = makeCanvas(64, 64), ctx = c.getContext('2d');
+              ctx.fillStyle = baseHex; ctx.fillRect(0, 0, 64, 64);
+              for (let i = 0; i < 420; i++) {
+                ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.075)';
+                ctx.fillRect((i * 29) % 64, (i * 47) % 64, 2, 2);
+              }
+              ctx.fillStyle = 'rgba(0,0,0,0.06)';
+              ctx.fillRect(14, 0, 2, 64); ctx.fillRect(46, 0, 3, 64);
+              return c;
+            }, { repeat });
+          }
+          getWoodPlanks(baseHex = '#261c15', repeat = [4, 4]) {
+            return this.get(`planks_${baseHex}`, () => {
+              const c = makeCanvas(64, 64), ctx = c.getContext('2d');
+              ctx.fillStyle = baseHex; ctx.fillRect(0, 0, 64, 64);
+              for (let y = 0; y < 64; y += 16) {
+                ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, y, 64, 1);
+                ctx.fillStyle = 'rgba(255,220,180,0.05)'; ctx.fillRect(0, y + 2, 64, 3);
+                ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect((y * 3 + 20) % 64, y, 1, 16);
+              }
+              for (let i = 0; i < 180; i++) {
+                ctx.fillStyle = i % 2 ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.03)';
+                ctx.fillRect((i * 17) % 64, (i * 31) % 64, 5, 1);
+              }
+              return c;
+            }, { repeat });
+          }
+          getWoodGrain(baseHex = '#4d311f') {
+            return this.get(`wood_${baseHex}`, () => {
+              const c = makeCanvas(64, 64), ctx = c.getContext('2d');
+              ctx.fillStyle = baseHex; ctx.fillRect(0, 0, 64, 64);
+              for (let x = 0; x < 64; x += 4) {
+                ctx.fillStyle = x % 8 === 0 ? 'rgba(0,0,0,0.12)' : 'rgba(255,210,160,0.05)';
+                ctx.fillRect(x, 0, 2, 64);
+              }
+              return c;
+            });
+          }
+          getRugTexture(primary = '#6b6458', secondary = '#3d3731') {
+            return this.get(`rug_${primary}_${secondary}`, () => {
+              const c = makeCanvas(64, 64), ctx = c.getContext('2d');
+              ctx.fillStyle = primary; ctx.fillRect(0, 0, 64, 64);
+              ctx.strokeStyle = secondary; ctx.lineWidth = 4; ctx.strokeRect(5, 5, 54, 54);
+              ctx.lineWidth = 2; ctx.strokeRect(12, 12, 40, 40);
+              for (let i = 0; i < 320; i++) {
+                ctx.fillStyle = i % 2 ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.04)';
+                ctx.fillRect((i * 13) % 64, (i * 23) % 64, 2, 1);
+              }
+              return c;
+            });
+          }
+          getCRTScreen(emissiveHex = '#2fa84f', text = 'C:\\> SCANNING...') {
+            return this.get(`crt_${emissiveHex}_${text}`, () => {
+              const c = makeCanvas(96, 72), ctx = c.getContext('2d');
+              ctx.fillStyle = '#07120a'; ctx.fillRect(0, 0, 96, 72);
+              ctx.fillStyle = emissiveHex; ctx.font = 'bold 8px monospace';
+              ctx.fillText('BIOS v2.01 READY', 6, 14);
+              ctx.fillText('MEM: 64MB OK', 6, 26);
+              ctx.fillText(String(text).slice(0, 15), 6, 40);
+              ctx.fillRect(6, 48, 8, 9);
+              for (let y = 0; y < 72; y += 2) { ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(0, y, 96, 1); }
+              return c;
+            });
+          }
+          getCorkboard(bgHex = '#8a623c') {
+            return this.get(`cork_${bgHex}`, () => {
+              const c = makeCanvas(96, 64), ctx = c.getContext('2d');
+              ctx.fillStyle = bgHex; ctx.fillRect(0, 0, 96, 64);
+              for (let i = 0; i < 300; i++) {
+                ctx.fillStyle = i % 2 ? 'rgba(0,0,0,0.12)' : 'rgba(255,230,190,0.08)';
+                ctx.fillRect((i * 19) % 96, (i * 37) % 64, 2, 2);
+              }
+              const notes = [[10, 10, 18, 20, '#e8df9e'], [36, 8, 22, 18, '#e3e8eb'], [66, 14, 18, 22, '#f0d295'], [20, 36, 20, 18, '#d9dfe6'], [52, 38, 24, 16, '#edd58c']];
+              ctx.strokeStyle = '#b82c2c'; ctx.lineWidth = 1; ctx.beginPath();
+              ctx.moveTo(18, 16); ctx.lineTo(46, 14); ctx.lineTo(74, 20); ctx.lineTo(62, 42); ctx.lineTo(28, 42); ctx.stroke();
+              notes.forEach(([x, y, w, h, col]) => {
+                ctx.fillStyle = col; ctx.fillRect(x, y, w, h);
+                ctx.fillStyle = '#cc2e2e'; ctx.fillRect(x + Math.floor(w / 2) - 1, y + 1, 3, 3);
+              });
+              return c;
+            });
+          }
+          getPosterTexture(title = 'POSTER', primary = '#9e2a24', secondary = '#171717') {
+            return this.get(`poster_${title}_${primary}_${secondary}`, () => {
+              const c = makeCanvas(64, 96), ctx = c.getContext('2d');
+              ctx.fillStyle = secondary; ctx.fillRect(0, 0, 64, 96);
+              ctx.fillStyle = primary; ctx.fillRect(5, 6, 54, 62);
+              ctx.fillStyle = secondary;
+              if (title.includes('NEVERMIND')) {
+                ctx.beginPath(); ctx.arc(32, 37, 15, 0, Math.PI * 2);
+                ctx.strokeStyle = secondary; ctx.lineWidth = 3; ctx.stroke();
+                ctx.fillRect(25, 31, 4, 4); ctx.fillRect(35, 31, 4, 4); ctx.fillRect(24, 42, 16, 3);
+              } else if (title.includes('ORBIT')) {
+                ctx.beginPath(); ctx.arc(32, 36, 13, 0, Math.PI * 2); ctx.fill();
+                ctx.strokeStyle = '#e8d79b'; ctx.lineWidth = 3; ctx.beginPath();
+                ctx.ellipse(32, 38, 22, 6, -0.35, 0, Math.PI * 2); ctx.stroke();
+              } else if (title.includes('TURBO')) {
+                ctx.fillRect(12, 40, 40, 12); ctx.fillRect(19, 31, 24, 10);
+                ctx.fillStyle = '#e0533c'; ctx.fillRect(14, 44, 6, 4); ctx.fillRect(44, 44, 6, 4);
+              } else {
+                ctx.fillRect(16, 18, 32, 42);
+                ctx.fillStyle = '#e6dec8'; ctx.fillRect(22, 24, 20, 20);
+              }
+              ctx.fillStyle = '#e8e2d5'; ctx.font = 'bold 8px monospace';
+              ctx.fillText(String(title).slice(0, 10), 6, 84);
+              return c;
+            });
+          }
+          disposeAll() {
+            for (const tex of this._cache.values()) tex.dispose();
+            this._cache.clear();
+          }
+        }
+        return { RetroTextureLibrary };
+      })();
+
+      // =====================================================
+      // BUNDLED MODULE 5: src/renderer.js
+      // =====================================================
+      const __renderer = (() => {
+        const { RetroTextureLibrary } = __textures;
+
+        const RENDER_PROFILES = {
+          performance: {
+            id: 'performance', label: 'Performance',
+            res43: [240, 180], res916: [216, 384], fpsCap: 24,
+            colorLevels: 18.0, ditherStrength: 0.85, scanlineIntensity: 0.0, vignetteStrength: 0.15
+          },
+          balanced: {
+            id: 'balanced', label: 'Balanced',
+            res43: [320, 240], res916: [270, 480], fpsCap: 30,
+            colorLevels: 26.0, ditherStrength: 1.0, scanlineIntensity: 0.16, vignetteStrength: 0.28
+          }
+        };
+
+        const RETRO_VERT = `
+          precision highp float;
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+          }
+        `;
+
+        const RETRO_FRAG = `
+          precision highp float;
+          uniform sampler2D tDiffuse;
+          uniform vec2 uResolution;
+          uniform float uColorLevels;
+          uniform float uDitherStrength;
+          uniform float uScanline;
+          uniform float uVignette;
+          varying vec2 vUv;
+
+          float bayer4x4(vec2 pos) {
+            int x = int(mod(pos.x, 4.0));
+            int y = int(mod(pos.y, 4.0));
+            int idx = y * 4 + x;
+            if (idx == 0)  return 0.0  / 16.0;
+            if (idx == 1)  return 8.0  / 16.0;
+            if (idx == 2)  return 2.0  / 16.0;
+            if (idx == 3)  return 10.0 / 16.0;
+            if (idx == 4)  return 12.0 / 16.0;
+            if (idx == 5)  return 4.0  / 16.0;
+            if (idx == 6)  return 14.0 / 16.0;
+            if (idx == 7)  return 6.0  / 16.0;
+            if (idx == 8)  return 3.0  / 16.0;
+            if (idx == 9)  return 11.0 / 16.0;
+            if (idx == 10) return 1.0  / 16.0;
+            if (idx == 11) return 9.0  / 16.0;
+            if (idx == 12) return 15.0 / 16.0;
+            if (idx == 13) return 7.0  / 16.0;
+            if (idx == 14) return 13.0 / 16.0;
+            return 5.0 / 16.0;
+          }
+
+          void main() {
+            vec2 pixelCoord = floor(vUv * uResolution);
+            vec2 snappedUv = (pixelCoord + 0.5) / uResolution;
+            vec4 texel = texture2D(tDiffuse, snappedUv);
+            vec3 col = pow(clamp(texel.rgb, 0.0, 1.0), vec3(1.0 / 2.2));
+            float threshold = (bayer4x4(pixelCoord) - 0.5) * (uDitherStrength / uColorLevels);
+            col = floor((col + threshold) * uColorLevels + 0.5) / uColorLevels;
+            col = clamp(col, 0.0, 1.0);
+            if (uScanline > 0.001) {
+              float line = sin(pixelCoord.y * 3.14159265);
+              col *= 1.0 - uScanline * (0.5 - 0.5 * line);
+            }
+            vec2 dist = vUv - 0.5;
+            col *= 1.0 - dot(dist, dist) * uVignette;
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `;
+
+        class RetroSceneRenderer {
+          constructor({ container, store, onSelectObject, onCameraFreeMove, onContextLost, onError, onFirstFrame }) {
+            this.container = container;
+            this.store = store;
+            this.onSelectObject = onSelectObject || (() => {});
+            this.onCameraFreeMove = onCameraFreeMove || (() => {});
+            this.onContextLost = onContextLost || (() => {});
+            this.onError = onError || (() => {});
+            this.onFirstFrame = onFirstFrame || (() => {});
+
+            this.textures = new RetroTextureLibrary();
+            this.meshRegistry = new Map();
+            this.selectedId = null;
+
+            this._disposed = false;
+            this._rafId = null;
+            this._firstFrameDone = false;
+            this._lastFrameMs = 0;
+            this._fpsFrames = 0;
+            this._fpsWindowStart = performance.now();
+            this._measuredFps = 0;
+            this._rebuildCount = 0;
+            this._singleUpdateCount = 0;
+
+            try {
+              this._initThree();
+              this._initPostProcess();
+              this._bindStoreEvents();
+              this._bindTouchInteraction();
+              this.loadFullScene(this.store.getDoc());
+              this.start();
+            } catch (err) {
+              this.onError(err);
+              throw err;
+            }
+          }
+
+          _initThree() {
+            this.scene = new THREE.Scene();
+            this.worldGroup = new THREE.Group();
+            this.scene.add(this.worldGroup);
+
+            this.renderer = new THREE.WebGLRenderer({
+              antialias: false,
+              powerPreference: 'low-power',
+              preserveDrawingBuffer: false
+            });
+            const gl = this.renderer.getContext();
+            if (!gl) throw new Error('WebGLRenderer could not acquire a WebGL context.');
+
+            this.renderer.setPixelRatio(1);
+            this.renderer.shadowMap.enabled = false;
+            this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+            this.container.appendChild(this.renderer.domElement);
+
+            this.camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.08, 45);
+            this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+            this.controls.enableDamping = true;
+            this.controls.dampingFactor = 0.09;
+            this.controls.minDistance = 0.5;
+            this.controls.maxDistance = 11.0;
+            this.controls.maxPolarAngle = Math.PI * 0.92;
+            this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+
+            this.ambientLight = new THREE.AmbientLight('#293545', 0.72);
+            this.keyLight = new THREE.PointLight('#ffe2b0', 1.65, 16, 1.3);
+            this.accentLight = new THREE.PointLight('#ffaa55', 1.15, 7, 1.5);
+            this.scene.add(this.ambientLight, this.keyLight, this.accentLight);
+
+            this._selBox = new THREE.Box3();
+            this._selHelper = new THREE.Box3Helper(this._selBox, 0x79c0ff);
+            this._selHelper.visible = false;
+            this.scene.add(this._selHelper);
+
+            this.raycaster = new THREE.Raycaster();
+
+            this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+              e.preventDefault();
+              this.onContextLost(true);
+            });
+            this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+              this._initPostProcess();
+              this.loadFullScene(this.store.getDoc());
+              this.onContextLost(false);
+            });
+
+            this._handleResize();
+            window.addEventListener('resize', () => this._handleResize());
+          }
+
+          _initPostProcess() {
+            const doc = this.store.getDoc();
+            const profile = RENDER_PROFILES[doc.renderProfile] || RENDER_PROFILES.balanced;
+            const [rw, rh] = doc.meta.aspect === '9:16' ? profile.res916 : profile.res43;
+
+            if (this.renderTarget) this.renderTarget.dispose();
+            this.renderTarget = new THREE.WebGLRenderTarget(rw, rh, {
+              minFilter: THREE.NearestFilter,
+              magFilter: THREE.NearestFilter,
+              generateMipmaps: false,
+              type: THREE.UnsignedByteType,
+              depthBuffer: true
+            });
+
+            if (!this.postScene) {
+              this.postScene = new THREE.Scene();
+              this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+              this.postMat = new THREE.ShaderMaterial({
+                vertexShader: RETRO_VERT,
+                fragmentShader: RETRO_FRAG,
+                depthWrite: false,
+                depthTest: false,
+                uniforms: {
+                  tDiffuse: { value: this.renderTarget.texture },
+                  uResolution: { value: new THREE.Vector2(rw, rh) },
+                  uColorLevels: { value: profile.colorLevels },
+                  uDitherStrength: { value: profile.ditherStrength },
+                  uScanline: { value: profile.scanlineIntensity },
+                  uVignette: { value: profile.vignetteStrength }
+                }
+              });
+              this.postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
+              this.postScene.add(this.postQuad);
+            } else {
+              this.postMat.uniforms.tDiffuse.value = this.renderTarget.texture;
+              this.postMat.uniforms.uResolution.value.set(rw, rh);
+              this.postMat.uniforms.uColorLevels.value = profile.colorLevels;
+              this.postMat.uniforms.uDitherStrength.value = profile.ditherStrength;
+              this.postMat.uniforms.uScanline.value = profile.scanlineIntensity;
+              this.postMat.uniforms.uVignette.value = profile.vignetteStrength;
+            }
+            this._activeProfile = profile;
+          }
+
+          _handleResize() {
+            const tag = document.activeElement?.tagName;
+            if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+            const w = Math.max(120, this.container.clientWidth);
+            const h = Math.max(120, this.container.clientHeight);
+            this.renderer.setSize(w, h, false);
+            this.renderer.domElement.style.width = `${w}px`;
+            this.renderer.domElement.style.height = `${h}px`;
+            const doc = this.store.getDoc();
+            this.camera.aspect = doc.meta.aspect === '9:16' ? 9 / 16 : 4 / 3;
+            this.camera.updateProjectionMatrix();
+          }
+
+          _bindStoreEvents() {
+            this._unsubs = [
+              this.store.on('object:added', ({ object }) => { this._addObjectMesh(object); this._singleUpdateCount++; }),
+              this.store.on('object:updated', ({ id, object, changedFields }) => { this._updateObjectInPlace(id, object, changedFields); this._singleUpdateCount++; }),
+              this.store.on('object:removed', ({ id }) => { this._removeObjectMesh(id); if (this.selectedId === id) this.selectObject(null); this._singleUpdateCount++; }),
+              this.store.on('lighting:changed', ({ lighting }) => this._applyLighting(lighting)),
+              this.store.on('camera:changed', ({ cameras }) => this.applyCameraPreset(cameras.activeId, cameras)),
+              this.store.on('profile:changed', () => this._initPostProcess()),
+              this.store.on('scene:loaded', ({ doc }) => this.loadFullScene(doc))
+            ];
+          }
+
+          _bindTouchInteraction() {
+            const dom = this.renderer.domElement;
+            let downX = 0, downY = 0, downTime = 0;
+            dom.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; downTime = performance.now(); });
+            dom.addEventListener('pointerup', (e) => {
+              if (Math.hypot(e.clientX - downX, e.clientY - downY) < 8 && performance.now() - downTime < 320) {
+                this._raycastAt(e.clientX, e.clientY);
+              }
+            });
+          }
+
+          _raycastAt(clientX, clientY) {
+            const rect = this.renderer.domElement.getBoundingClientRect();
+            const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+            this.raycaster.setFromCamera(ndc, this.camera);
+            const targets = [];
+            for (const [id, grp] of this.meshRegistry.entries()) {
+              if (id !== 'room_shell_01') targets.push(grp);
+            }
+            const hits = this.raycaster.intersectObjects(targets, true);
+            if (hits.length > 0) {
+              let node = hits[0].object;
+              while (node && !node.userData?.objectId) node = node.parent;
+              this.selectObject(node?.userData?.objectId || null);
+            } else {
+              this.selectObject(null);
+            }
+          }
+
+          selectObject(id) {
+            this.selectedId = id;
+            if (id && this.meshRegistry.has(id)) {
+              this._selBox.setFromObject(this.meshRegistry.get(id));
+              this._selHelper.visible = true;
+            } else {
+              this._selHelper.visible = false;
+            }
+            this.onSelectObject(id);
+          }
+
+          loadFullScene(doc) {
+            this._rebuildCount++;
+            for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
+            doc.objects.forEach((obj) => this._addObjectMesh(obj));
+            this._applyLighting(doc.lighting);
+            this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
+            this._initPostProcess();
+            this.selectObject(this.selectedId && this.meshRegistry.has(this.selectedId) ? this.selectedId : null);
+          }
+
+          _applyLighting(lighting) {
+            this.ambientLight.color.set(lighting.ambientColor);
+            this.ambientLight.intensity = lighting.ambientIntensity;
+            this.keyLight.position.set(...lighting.keyLight.pos);
+            this.keyLight.color.set(lighting.keyLight.color);
+            this.keyLight.intensity = lighting.keyLight.intensity;
+            this.accentLight.position.set(...lighting.accentLight.pos);
+            this.accentLight.color.set(lighting.accentLight.color);
+            this.accentLight.intensity = lighting.accentLight.enabled ? lighting.accentLight.intensity : 0;
+            this.scene.fog = new THREE.Fog(lighting.fog.color, lighting.fog.near, lighting.fog.far);
+            this.scene.background = new THREE.Color(lighting.fog.color);
+          }
+
+          applyCameraPreset(cameraId, camerasObj = null) {
+            const cams = camerasObj || this.store.getDoc().cameras;
+            const preset = cams.presets[cameraId];
+            if (!preset) return;
+            this.camera.fov = preset.fov;
+            this.camera.position.set(...preset.pos);
+            this.controls.target.set(...preset.target);
+            this.camera.updateProjectionMatrix();
+            this.controls.update();
+          }
+
+          getCurrentCameraSnapshot() {
+            const f = (n) => Number(n.toFixed(3));
+            return {
+              pos: [f(this.camera.position.x), f(this.camera.position.y), f(this.camera.position.z)],
+              target: [f(this.controls.target.x), f(this.controls.target.y), f(this.controls.target.z)],
+              fov: Math.round(this.camera.fov)
+            };
+          }
+
+          _addObjectMesh(obj) {
+            const group = this._buildArchetypeGroup(obj);
+            group.userData.objectId = obj.id;
+            group.position.set(...obj.transform.pos);
+            group.rotation.set(...obj.transform.rot);
+            group.scale.set(...obj.transform.scale);
+            this.worldGroup.add(group);
+            this.meshRegistry.set(obj.id, group);
+          }
+
+          _updateObjectInPlace(id, obj, changedFields = []) {
+            const existing = this.meshRegistry.get(id);
+            if (!existing) { this._addObjectMesh(obj); return; }
+            const onlyTransform = changedFields.length > 0 && changedFields.every((f) => f.path.startsWith('transform.'));
+            if (onlyTransform) {
+              existing.position.set(...obj.transform.pos);
+              existing.rotation.set(...obj.transform.rot);
+              existing.scale.set(...obj.transform.scale);
+            } else {
+              this._removeObjectMesh(id);
+              this._addObjectMesh(obj);
+            }
+            if (this.selectedId === id) {
+              this._selBox.setFromObject(this.meshRegistry.get(id));
+              this._selHelper.visible = true;
+            }
+          }
+
+          _removeObjectMesh(id) {
+            const group = this.meshRegistry.get(id);
+            if (!group) return;
+            this.worldGroup.remove(group);
+            this._disposeGroup(group);
+            this.meshRegistry.delete(id);
+          }
+
+          _disposeGroup(group) {
+            group.traverse((child) => {
+              if (child.geometry) child.geometry.dispose();
+              if (child.material) {
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                mats.forEach((m) => m.dispose());
+              }
+            });
+          }
+
+          _addContactShadow(group, w, d) {
+            const shadowMat = new THREE.MeshBasicMaterial({
+              map: this.textures.getContactShadowTexture(),
+              transparent: true, depthWrite: false, opacity: 0.85
+            });
+            const quad = new THREE.Mesh(new THREE.PlaneGeometry(w * 1.18, d * 1.18), shadowMat);
+            quad.rotation.x = -Math.PI / 2;
+            quad.position.y = 0.004;
+            group.add(quad);
+          }
+
+          _buildArchetypeGroup(obj) {
+            const g = new THREE.Group();
+            const m = obj.material || {}, p = obj.props || {};
+            const col = m.color || '#888888', sec = m.secondaryColor || '#333333', rough = m.roughness ?? 0.8;
+            const stdMat = (color, opts = {}) =>
+              new THREE.MeshStandardMaterial({ color, roughness: opts.roughness ?? rough, metalness: opts.metalness ?? 0.05, ...opts });
+
+            switch (obj.archetype) {
+              case 'room_shell': {
+                const W = p.width || 5.2, H = p.height || 2.8, D = p.depth || 4.6;
+                const wallMat = stdMat('#ffffff', { map: this.textures.getPlasterWall(col, [3, 2]), roughness: 0.95 });
+                const floorMat = stdMat('#ffffff', { map: this.textures.getWoodPlanks(sec, [4, 4]), roughness: 0.88 });
+                const ceilMat = stdMat(p.ceilingColor || '#222b2e', { roughness: 0.95 });
+                const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat); floor.rotation.x = -Math.PI / 2; g.add(floor);
+                const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), ceilMat); ceil.rotation.x = Math.PI / 2; ceil.position.y = H; g.add(ceil);
+                [[W, H, 0, H / 2, -D / 2, 0], [W, H, 0, H / 2, D / 2, Math.PI], [D, H, -W / 2, H / 2, 0, Math.PI / 2], [D, H, W / 2, H / 2, 0, -Math.PI / 2]]
+                  .forEach(([pw, ph, x, y, z, ry]) => {
+                    const wMesh = new THREE.Mesh(new THREE.PlaneGeometry(pw, ph), wallMat);
+                    wMesh.position.set(x, y, z); wMesh.rotation.y = ry; g.add(wMesh);
+                  });
+                const trimMat = stdMat(p.baseboardColor || '#1b1410');
+                [[W, 0.1, 0.04, 0, 0.05, -D / 2 + 0.02], [W, 0.1, 0.04, 0, 0.05, D / 2 - 0.02], [0.04, 0.1, D, -W / 2 + 0.02, 0.05, 0], [0.04, 0.1, D, W / 2 - 0.02, 0.05, 0]]
+                  .forEach(([tw, th, td, x, y, z]) => {
+                    const t = new THREE.Mesh(new THREE.BoxGeometry(tw, th, td), trimMat);
+                    t.position.set(x, y, z); g.add(t);
+                  });
+                break;
+              }
+              case 'door': {
+                const W = p.width || 0.92, H = p.height || 2.08;
+                const frame = new THREE.Mesh(new THREE.BoxGeometry(W + 0.1, H + 0.05, 0.07), stdMat(col)); frame.position.y = (H + 0.05) / 2;
+                const slab = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, H - 0.02, 0.09), stdMat('#ffffff', { map: this.textures.getWoodGrain(col) })); slab.position.set(0, H / 2, 0.01);
+                const knob = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.08), stdMat(sec, { metalness: 0.4 })); knob.position.set(W * 0.36, 0.96, 0.06);
+                g.add(frame, slab, knob); break;
+              }
+              case 'window_blinds': {
+                const W = p.width || 1.35, H = p.height || 1.15;
+                const outer = new THREE.Mesh(new THREE.BoxGeometry(W + 0.1, H + 0.1, 0.06), stdMat(col)); outer.position.y = H / 2;
+                const glass = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshBasicMaterial({ color: m.emissive || '#1e324a' })); glass.position.set(0, H / 2, 0.035);
+                g.add(outer, glass);
+                const slats = p.slatCount || 10, slatMat = stdMat('#2b3038');
+                for (let i = 0; i < slats; i++) {
+                  const s = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, 0.022, 0.045), slatMat);
+                  s.position.set(0, 0.1 + (i / slats) * (H - 0.14), 0.055); s.rotation.x = 0.42; g.add(s);
+                }
+                break;
+              }
+              case 'wardrobe': {
+                const W = p.width || 1.1, H = p.height || 2.05, D = p.depth || 0.7;
+                if (obj.contactShadow) this._addContactShadow(g, W, D);
+                const body = new THREE.Mesh(new THREE.BoxGeometry(W, H - 0.06, D), stdMat('#ffffff', { map: this.textures.getWoodGrain(col) })); body.position.y = (H - 0.06) / 2;
+                const crown = new THREE.Mesh(new THREE.BoxGeometry(W + 0.06, 0.06, D + 0.05), stdMat(sec)); crown.position.y = H - 0.03;
+                const seam = new THREE.Mesh(new THREE.BoxGeometry(0.02, H - 0.14, 0.02), stdMat(sec)); seam.position.set(0, (H - 0.06) / 2, D / 2 + 0.005);
+                const h1 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.04), stdMat('#9c8656')); h1.position.set(-0.07, 1.05, D / 2 + 0.02);
+                const h2 = h1.clone(); h2.position.x = 0.07;
+                g.add(body, crown, seam, h1, h2); break;
+              }
+              case 'bed': {
+                const W = p.width || 1.15, D = p.depth || 2.0;
+                if (obj.contactShadow) this._addContactShadow(g, W, D);
+                const frameMat = stdMat(sec);
+                const base = new THREE.Mesh(new THREE.BoxGeometry(W, 0.2, D), frameMat); base.position.y = 0.16;
+                const head = new THREE.Mesh(new THREE.BoxGeometry(W, 0.85, 0.08), frameMat); head.position.set(0, 0.425, -D / 2 + 0.04);
+                const mattress = new THREE.Mesh(new THREE.BoxGeometry(W - 0.06, 0.22, D - 0.1), stdMat('#9ea39b')); mattress.position.set(0, 0.36, 0.02);
+                const blanket = new THREE.Mesh(new THREE.BoxGeometry(W - 0.02, 0.18, D * 0.7), stdMat(col)); blanket.position.set(0, 0.4, 0.22);
+                const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 0.34), stdMat(p.pillowColor || '#b7b9ad')); pillow.position.set(0, 0.51, -D / 2 + 0.32); pillow.rotation.x = 0.14;
+                g.add(base, head, mattress, blanket, pillow); break;
+              }
+              case 'nightstand': {
+                const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46;
+                if (obj.contactShadow) this._addContactShadow(g, W, D);
+                const body = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), stdMat('#ffffff', { map: this.textures.getWoodGrain(col) })); body.position.y = H / 2;
+                const d1 = new THREE.Mesh(new THREE.BoxGeometry(W - 0.06, H * 0.36, 0.02), stdMat(sec)); d1.position.set(0, H * 0.72, D / 2 + 0.008);
+                const d2 = d1.clone(); d2.position.y = H * 0.28;
+                g.add(body, d1, d2); break;
+              }
+              case 'desk': {
+                const W = p.width || 1.6, H = p.height || 0.76, D = p.depth || 0.85;
+                if (obj.contactShadow) this._addContactShadow(g, W, D);
+                const wood = stdMat('#ffffff', { map: this.textures.getWoodGrain(col) });
+                const top = new THREE.Mesh(new THREE.BoxGeometry(W, 0.05, D), wood); top.position.y = H - 0.025;
+                const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.06, H - 0.05, D - 0.06), stdMat(sec)); leftLeg.position.set(-W / 2 + 0.05, (H - 0.05) / 2, 0);
+                const ped = new THREE.Mesh(new THREE.BoxGeometry(0.46, H - 0.05, D - 0.06), wood); ped.position.set(W / 2 - 0.25, (H - 0.05) / 2, 0);
+                const back = new THREE.Mesh(new THREE.BoxGeometry(W - 0.1, H * 0.45, 0.04), stdMat(sec)); back.position.set(0, H * 0.55, -D / 2 + 0.04);
+                g.add(top, leftLeg, ped, back); break;
+              }
+              case 'desk_chair': {
+                if (obj.contactShadow) this._addContactShadow(g, 0.58, 0.58);
+                const metal = stdMat(sec, { metalness: 0.3 }), fabric = stdMat(col);
+                const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.06, 6), metal); base.position.y = 0.03;
+                const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.38, 8), metal); stem.position.y = 0.25;
+                const seat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 0.46), fabric); seat.position.y = 0.46;
+                const spine = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.05), metal); spine.position.set(0, 0.65, -0.23);
+                const back = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.34, 0.07), fabric); back.position.set(0, 0.78, -0.22);
+                g.add(base, stem, seat, spine, back); break;
+              }
+              case 'rug': {
+                const W = p.width || 2.1, D = p.depth || 1.7;
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(W, 0.016, D), stdMat('#ffffff', { map: this.textures.getRugTexture(col, sec), roughness: 0.96 }));
+                mesh.position.y = 0.008; g.add(mesh); break;
+              }
+              case 'wall_shelf': {
+                const W = p.width || 0.95, D = p.depth || 0.24;
+                const plank = new THREE.Mesh(new THREE.BoxGeometry(W, 0.04, D), stdMat(col)); plank.position.set(0, 0.02, D / 2); g.add(plank);
+                const count = p.mediaCount || 6, tapeCols = ['#1b1d24', '#5c2222', '#263f59', '#3d3927'];
+                for (let i = 0; i < count; i++) {
+                  const tape = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.12), stdMat(tapeCols[i % tapeCols.length]));
+                  tape.position.set(-W / 2 + 0.1 + i * 0.065, 0.12, D / 2); g.add(tape);
+                }
+                break;
+              }
+              case 'crt_monitor': {
+                if (obj.contactShadow) this._addContactShadow(g, 0.46, 0.44);
+                const plastic = stdMat(col);
+                const stand = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.26), plastic); stand.position.y = 0.025;
+                const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.38, 0.24), plastic); bezel.position.set(0, 0.24, 0.04);
+                const backCone = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.28, 0.22), plastic); backCone.position.set(0, 0.24, -0.15);
+                const scrTex = this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...');
+                const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.27), p.screenOn !== false ? new THREE.MeshBasicMaterial({ map: scrTex }) : stdMat('#0b0e0c', { roughness: 0.2 }));
+                screen.position.set(0, 0.25, 0.163);
+                g.add(stand, bezel, backCone, screen); break;
+              }
+              case 'pc_tower': {
+                const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44;
+                if (obj.contactShadow) this._addContactShadow(g, W, D);
+                const caseMesh = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), stdMat(col)); caseMesh.position.y = H / 2;
+                const cdDrive = new THREE.Mesh(new THREE.BoxGeometry(W - 0.04, 0.045, 0.02), stdMat(sec)); cdDrive.position.set(0, H - 0.08, D / 2 + 0.004);
+                const led = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.02), new THREE.MeshBasicMaterial({ color: m.emissive || '#47d15a' })); led.position.set(-0.05, H * 0.45, D / 2 + 0.008);
+                g.add(caseMesh, cdDrive, led); break;
+              }
+              case 'keyboard': {
+                const kb = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.025, 0.16), stdMat(col)); kb.position.y = 0.0125;
+                const keys = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.016, 0.12), stdMat(sec)); keys.position.y = 0.026;
+                g.add(kb, keys); break;
+              }
+              case 'mouse': {
+                const pad = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.008, 0.2), stdMat(sec)); pad.position.y = 0.004;
+                const body = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.028, 0.1), stdMat(col)); body.position.set(0, 0.02, 0.01);
+                g.add(pad, body); break;
+              }
+              case 'boombox': {
+                if (obj.contactShadow) this._addContactShadow(g, 0.38, 0.18);
+                const body = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.17, 0.14), stdMat(col)); body.position.y = 0.085;
+                const spkMat = stdMat(sec);
+                const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.02, 10), spkMat); s1.rotation.x = Math.PI / 2; s1.position.set(-0.11, 0.085, 0.068);
+                const s2 = s1.clone(); s2.position.x = 0.11;
+                const handle = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.03), spkMat); handle.position.y = 0.19;
+                g.add(body, s1, s2, handle); break;
+              }
+              case 'lava_lamp': {
+                const base = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 0.08, 8), stdMat(sec)); base.position.y = 0.04;
+                const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.048, 0.21, 8), new THREE.MeshBasicMaterial({ color: m.emissive || '#ff5c26' })); glass.position.y = 0.185;
+                const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.024, 0.04, 8), stdMat(sec)); cap.position.y = 0.31;
+                g.add(base, glass, cap); break;
+              }
+              case 'desk_lamp': {
+                if (obj.contactShadow) this._addContactShadow(g, 0.2, 0.2);
+                const metal = stdMat(col, { metalness: 0.35 });
+                const base = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.03, 10), metal); base.position.y = 0.015;
+                const arm = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.34, 0.025), metal); arm.position.set(0, 0.18, -0.02); arm.rotation.x = 0.22;
+                const shade = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.12, 10), metal); shade.position.set(0, 0.34, 0.06); shade.rotation.x = 0.55;
+                const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : stdMat('#444444'));
+                bulb.position.set(0, 0.31, 0.07);
+                g.add(base, arm, shade, bulb); break;
+              }
+              case 'ceiling_fan': {
+                const metal = stdMat(col);
+                const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.24, 8), metal); rod.position.y = -0.12;
+                const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), metal); hub.position.y = -0.26;
+                const dome = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), p.lightOn !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffd285' }) : stdMat('#555555'));
+                dome.position.y = -0.32; g.add(rod, hub, dome);
+                const count = p.bladeCount || 4, r = p.bladeRadius || 0.68;
+                for (let i = 0; i < count; i++) {
+                  const ang = (i / count) * Math.PI * 2;
+                  const blade = new THREE.Mesh(new THREE.BoxGeometry(r, 0.015, 0.14), stdMat('#3d2c20'));
+                  blade.position.set(Math.cos(ang) * (r * 0.52), -0.25, Math.sin(ang) * (r * 0.52));
+                  blade.rotation.y = -ang; g.add(blade);
+                }
+                break;
+              }
+              case 'corkboard': {
+                const W = p.width || 0.78, H = p.height || 0.52;
+                const frame = new THREE.Mesh(new THREE.BoxGeometry(W + 0.05, H + 0.05, 0.03), stdMat(sec));
+                const cork = new THREE.Mesh(new THREE.PlaneGeometry(W, H), stdMat('#ffffff', { map: this.textures.getCorkboard(col) }));
+                cork.position.z = 0.017; g.add(frame, cork); break;
+              }
+              case 'poster': {
+                const W = p.width || 0.56, H = p.height || 0.76;
+                const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), stdMat('#ffffff', { map: this.textures.getPosterTexture(p.title || obj.id, col, sec), roughness: 0.85 }));
+                g.add(plane); break;
+              }
+              case 'coffee_mug': {
+                const r = p.radius || 0.045, h = p.height || 0.1;
+                const cup = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.9, h, 10), stdMat(col)); cup.position.y = h / 2;
+                const coffee = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r * 0.82, 0.01, 10), stdMat(sec)); coffee.position.y = h - 0.008;
+                const handle = new THREE.Mesh(new THREE.BoxGeometry(0.018, h * 0.55, 0.035), stdMat(col)); handle.position.set(r + 0.01, h * 0.52, 0);
+                g.add(cup, coffee, handle); break;
+              }
+              case 'floor_papers': {
+                const count = p.sheetCount || 4, sheetMat = stdMat(col);
+                for (let i = 0; i < count; i++) {
+                  const s = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.004, 0.28), sheetMat);
+                  s.position.set((i - 1.5) * 0.08, i * 0.004 + 0.002, ((i % 2) - 0.5) * 0.09);
+                  s.rotation.y = i * 0.55; g.add(s);
+                }
+                break;
+              }
+              default: {
+                const box = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), stdMat(col));
+                box.position.y = 0.2; g.add(box);
+              }
+            }
+            return g;
+          }
+
+          getStats() {
+            const [rw, rh] = this.store.getDoc().meta.aspect === '9:16' ? this._activeProfile.res916 : this._activeProfile.res43;
+            return {
+              fps: this._measuredFps, profile: this._activeProfile.label, resolution: `${rw}x${rh}`,
+              drawCalls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles,
+              geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures,
+              fullRebuilds: this._rebuildCount, granularUpdates: this._singleUpdateCount
+            };
+          }
+
+          start() {
+            if (this._rafId !== null) return;
+            const loop = (now) => {
+              if (this._disposed) return;
+              this._rafId = requestAnimationFrame(loop);
+              const minInterval = 1000 / this._activeProfile.fpsCap;
+              if (now - this._lastFrameMs < minInterval - 1) return;
+              this._lastFrameMs = now;
+
+              try {
+                this.controls.update();
+                this.renderer.setRenderTarget(this.renderTarget);
+                this.renderer.clear();
+                this.renderer.render(this.scene, this.camera);
+
+                this.renderer.setRenderTarget(null);
+                this.renderer.render(this.postScene, this.postCamera);
+
+                if (!this._firstFrameDone) {
+                  const gl = this.renderer.getContext();
+                  const err = gl.getError();
+                  this._firstFrameDone = true;
+                  if (err !== gl.NO_ERROR) this.onError(new Error(`WebGL error after first frame: 0x${err.toString(16)}`));
+                  else this.onFirstFrame();
+                }
+              } catch (err) {
+                this._disposed = true;
+                cancelAnimationFrame(this._rafId);
+                this.onError(err);
+                return;
+              }
+
+              this._fpsFrames++;
+              if (now - this._fpsWindowStart >= 1000) {
+                this._measuredFps = Math.round((this._fpsFrames * 1000) / (now - this._fpsWindowStart));
+                this._fpsFrames = 0;
+                this._fpsWindowStart = now;
+              }
+            };
+            this._rafId = requestAnimationFrame(loop);
+          }
+
+          dispose() {
+            this._disposed = true;
+            if (this._rafId !== null) cancelAnimationFrame(this._rafId);
+            this._unsubs?.forEach((u) => u());
+            for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
+            this.textures.disposeAll();
+            this.renderTarget?.dispose();
+            this.postQuad?.geometry.dispose();
+            this.postMat?.dispose();
+            this.controls?.dispose();
+            this.renderer?.dispose();
+          }
+        }
+        return { RENDER_PROFILES, RetroSceneRenderer };
+      })();
+
+      // =====================================================
+      // MAIN BOOT: step4-test.html integration
+      // =====================================================
+      const { createStarterBedroomScene } = __bedroomPreset;
+      const { SceneStore } = __store;
+      const { RetroSceneRenderer } = __renderer;
+
+      window.__setStage('Stage 4/5: Building SceneStore & RetroSceneRenderer...');
+      const store = new SceneStore(createStarterBedroomScene());
+      const viewport = document.getElementById('viewport');
+      const statusEl = document.getElementById('status');
+      const telemetryEl = document.getElementById('telemetry');
+      let selectedId = null;
+
+      const renderer = new RetroSceneRenderer({
+        container: viewport,
+        store,
+        onSelectObject: (id) => {
+          selectedId = id;
+          if (!id) statusEl.textContent = 'Deselected. Tap any object in the bedroom.';
+          else {
+            const obj = store.getObject(id);
+            statusEl.textContent = `Selected: ${obj.id} (${obj.name}) pos:[${obj.transform.pos.join(', ')}]`;
+          }
+        },
+        onContextLost: (lost) => {
+          statusEl.textContent = lost ? 'WebGL context lost—waiting for restore...' : 'WebGL context restored.';
+        },
+        onError: (err) => window.__bootFail('Renderer Error', err.message || String(err)),
+        onFirstFrame: () => {
+          window.__setStage('Stage 5/5: Active');
+          window.__bootSuccess();
+        }
+      });
+
+      document.querySelectorAll('[data-cam]').forEach((btn) => {
+        btn.onclick = () => {
+          store.applyPatch({ ops: [{ op: 'setCamera', cameraId: btn.getAttribute('data-cam'), setActive: true }] }, { source: 'ui' });
+          document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b === btn));
+        };
+      });
+
+      const perfBtn = document.getElementById('prof-perf');
+      const balBtn = document.getElementById('prof-bal');
+      perfBtn.onclick = () => {
+        store.applyPatch({ ops: [{ op: 'setRenderProfile', profile: 'performance' }] }, { source: 'ui' });
+        perfBtn.classList.add('active'); balBtn.classList.remove('active');
+      };
+      balBtn.onclick = () => {
+        store.applyPatch({ ops: [{ op: 'setRenderProfile', profile: 'balanced' }] }, { source: 'ui' });
+        balBtn.classList.add('active'); perfBtn.classList.remove('active');
+      };
+
+      document.getElementById('nudge-btn').onclick = () => store.nudgeObject(selectedId || 'desk_chair_01', { posDelta: [0.15, 0, 0] });
+      document.getElementById('undo-btn').onclick = () => store.undo();
+
+      let dimmed = false;
+      document.getElementById('dim-btn').onclick = () => {
+        dimmed = !dimmed;
+        store.applyPatch({
+          ops: [{
+            op: 'setLighting',
+            changes: dimmed
+              ? { ambientIntensity: 0.25, keyLight: { intensity: 0.35, color: '#8ea8d6' } }
+              : { ambientIntensity: 0.72, keyLight: { intensity: 1.65, color: '#ffe2b0' } }
+          }]
+        }, { source: 'ui' });
+      };
+
+      setInterval(() => {
+        const s = renderer.getStats();
+        telemetryEl.textContent = `${s.fps} FPS | ${s.profile} (${s.resolution}) | Calls:${s.drawCalls} Geo:${s.geometries} Tex:${s.textures} | Rebuilds:${s.fullRebuilds} Granular:${s.granularUpdates}`;
+      }, 500);
+    } catch (err) {
+      window.__bootFail('CDN / Init Error', err?.message || String(err));
+    }
+  </script>
+</body>
+</html>
