@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PS1 Scene Studio — Step 5</title>
+  <style>
+    :root { --bg:#07090e; --p1:#10151f; --p2:#161d2b; --bd:#263247; --tx:#e6edf3; --mu:#8b9bb4; --ac:#2f81f7; --ok:#2ea043; --wn:#d29922; --er:#f85149; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    html, body { height:100dvh; width:100%; overflow:hidden; background:var(--bg); color:var(--tx); font-family:system-ui,-apple-system,sans-serif; -webkit-tap-highlight-color:transparent; }
+    #app { display:flex; flex-direction:column; height:100dvh; width:100%; }
+    #topbar { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:6px 8px; background:var(--p1); border-bottom:1px solid var(--bd); flex-shrink:0; overflow-x:auto; }
+    .grp { display:flex; align-items:center; gap:5px; flex-shrink:0; }
+    #telemetry { font-family:monospace; font-size:11px; color:#79c0ff; white-space:nowrap; }
+    .pill { font-size:10px; padding:3px 7px; border-radius:10px; background:#1a2333; border:1px solid var(--bd); color:var(--mu); white-space:nowrap; }
+    .pill.saved { color:#56d364; border-color:rgba(46,160,67,0.5); }
+    .pill.pending { color:#e3b341; border-color:rgba(210,153,34,0.5); }
+    .pill.error { color:#ff7b72; border-color:rgba(248,81,73,0.5); }
+    #diag-panel { padding:8px 10px; margin:6px 8px 0; border-radius:6px; background:#131924; border:1px solid #2e3b52; font-family:monospace; font-size:11px; line-height:1.4; max-height:30dvh; overflow-y:auto; flex-shrink:0; }
+    #diag-panel.ok { border-color:var(--ok); background:rgba(46,160,67,0.12); }
+    #diag-panel.error { border-color:var(--er); background:rgba(248,81,73,0.16); color:#ffb4ae; }
+    #diag-panel.hidden { display:none; }
+    #workspace { flex:1; min-height:0; display:flex; flex-direction:column; }
+    #stage-col { display:flex; flex-direction:column; flex:0 0 auto; background:#040609; border-bottom:1px solid var(--bd); }
+    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; }
+    #app.full-view #stage-col { flex:1; border-bottom:none; }
+    #app.full-view #stage-wrap { height:100%; }
+    #app.full-view #studio-dock { display:none; }
+    #viewport { height:100%; max-width:100%; aspect-ratio:4/3; background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; }
+    #cam-bar, #tool-bar, #nudge-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--p1); border-top:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
+    #nudge-bar { background:#131a27; flex-wrap:wrap; }
+    #nudge-bar.hidden { display:none; }
+    #studio-dock { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--p1); }
+    #dock-tabs { display:flex; border-bottom:1px solid var(--bd); background:#0c1018; flex-shrink:0; }
+    .tab-btn { flex:1; padding:10px 6px; font-size:12px; font-weight:600; color:var(--mu); background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; min-height:38px; }
+    .tab-btn.active { color:var(--tx); border-bottom-color:var(--ac); background:var(--p1); }
+    .tab-pane { display:none; flex:1; min-height:0; overflow-y:auto; touch-action:pan-y; padding:10px; }
+    .tab-pane.active { display:block; }
+    @media (min-aspect-ratio:1/1) and (min-width:600px) {
+      #workspace { flex-direction:row; }
+      #stage-col { flex:1.35; min-width:0; border-bottom:none; border-right:1px solid var(--bd); }
+      #stage-wrap { flex:1; height:auto; min-height:0; }
+      #viewport { width:100%; height:auto; max-height:100%; }
+      #studio-dock { flex:1; min-width:290px; max-width:430px; }
+    }
+    button, .file-lbl { background:#1d2636; color:var(--tx); border:1px solid #324057; border-radius:6px; padding:7px 10px; font-size:12px; min-height:34px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; white-space:nowrap; flex-shrink:0; }
+    button:active { transform:scale(0.97); }
+    button.active, button.primary { background:#1f6feb; border-color:#58a6ff; }
+    button.good { background:#238636; border-color:#2ea043; }
+    button.danger { background:#6e2024; border-color:#f85149; }
+    button:disabled { opacity:0.4; pointer-events:none; }
+    .card { background:var(--p2); border:1px solid var(--bd); border-radius:8px; padding:10px; margin-bottom:10px; }
+    .ctitle { font-size:11px; text-transform:uppercase; letter-spacing:0.7px; color:var(--mu); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
+    .row { display:flex; gap:6px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+    .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-bottom:8px; }
+    .fld { display:flex; flex-direction:column; gap:3px; flex:1; min-width:70px; }
+    .fld label { font-size:10px; color:var(--mu); }
+    input[type="text"], input[type="number"], textarea { width:100%; background:#0b0f17; color:var(--tx); border:1px solid #2e3b52; border-radius:6px; padding:7px 8px; font-size:13px; min-height:36px; }
+    input[type="color"] { width:100%; height:36px; padding:2px; background:#0b0f17; border:1px solid #2e3b52; border-radius:6px; }
+    input[type="range"] { width:100%; accent-color:var(--ac); height:28px; }
+    input[type="checkbox"] { width:20px; height:20px; accent-color:var(--ac); }
+    textarea { font-family:monospace; font-size:11px; min-height:80px; resize:vertical; }
+    .cat-hd { font-size:11px; font-weight:700; text-transform:uppercase; color:#79c0ff; padding:6px 4px 4px; border-bottom:1px solid #212b3d; margin-top:4px; }
+    .tree-it { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px; min-height:44px; border-radius:6px; margin-top:3px; background:#121824; border:1px solid transparent; cursor:pointer; }
+    .tree-it.sel { background:rgba(47,129,247,0.18); border-color:var(--ac); }
+    .tree-it.hid { opacity:0.52; }
+    .t-name { font-size:13px; font-weight:500; }
+    .t-id { font-size:10px; font-family:monospace; color:var(--mu); }
+    .vis-btn { min-height:30px; padding:4px 8px; font-size:11px; }
+    #toast { font-size:11px; font-family:monospace; padding:5px 8px; background:#0c1018; border-top:1px solid var(--bd); color:#a5d6ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
+    pre.rpre { background:#0b0f17; border:1px solid var(--bd); border-radius:6px; padding:8px; font-size:11px; font-family:monospace; white-space:pre-wrap; max-height:140px; overflow-y:auto; color:#c9d1d9; }
+    .snap-it { display:flex; justify-content:space-between; align-items:center; gap:6px; padding:7px 0; border-bottom:1px solid #232d40; font-size:12px; }
+    .bmini { padding:7px 9px; border-radius:6px; font-size:11px; margin-bottom:8px; }
+    .bmini.ready { background:rgba(46,160,67,0.14); border:1px solid var(--ok); }
+    .bmini.warning { background:rgba(210,153,34,0.16); border:1px solid var(--wn); color:#f2cc60; }
+    .bmini.unavailable { background:rgba(248,81,73,0.16); border:1px solid var(--er); }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="grp">
+        <span id="telemetry">Stage 1/5: Pre-flight WebGL...</span>
+        <span id="save-pill" class="pill">Idle</span>
+      </div>
+      <div class="grp">
+        <button id="undo-btn" disabled>Undo</button>
+        <button id="redo-btn" disabled>Redo</button>
+        <button id="prof-btn">Bal</button>
+        <button id="full-btn">Full</button>
+        <button id="toggle-diag">Diag</button>
+      </div>
+    </header>
+
+    <div id="diag-panel">
+      <div id="diag-log"></div>
+      <div class="row" style="margin-top:6px;margin-bottom:0">
+        <button id="selftest-btn" class="primary" style="display:none">Run Step 5 Self-Test</button>
+      </div>
+    </div>
+
+    <main id="workspace">
+      <section id="stage-col">
+        <div id="stage-wrap"><div id="viewport"></div></div>
+        <div id="cam-bar">
+          <span style="font-size:10px;color:#8b9bb4">CAM:</span>
+          <div id="cam-buttons" class="grp"></div>
+          <button id="save-cam-btn">+ Save View</button>
+        </div>
+        <div id="tool-bar">
+          <button data-tool="select" class="active">Select</button>
+          <button data-tool="move">Move</button>
+          <button data-tool="rotate">Rotate</button>
+          <button data-tool="scale">Scale</button>
+          <button id="dup-btn">Duplicate</button>
+          <button id="del-btn" class="danger">Delete</button>
+        </div>
+        <div id="nudge-bar" class="hidden"></div>
+      </section>
+
+      <aside id="studio-dock">
+        <nav id="dock-tabs">
+          <button class="tab-btn active" data-tab="hierarchy">Hierarchy</button>
+          <button class="tab-btn" data-tab="inspector">Inspector</button>
+          <button class="tab-btn" data-tab="scene">Scene &amp; AI</button>
+        </nav>
+
+        <section id="tab-hierarchy" class="tab-pane active">
+          <div class="row"><input type="text" id="tree-filter" placeholder="Filter objects by name or ID..." /></div>
+          <div id="hierarchy-list"></div>
+        </section>
+
+        <section id="tab-inspector" class="tab-pane">
+          <div id="inspector-content">
+            <div class="card" style="color:#8b9bb4;font-size:12px">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>
+          </div>
+        </section>
+
+        <section id="tab-scene" class="tab-pane">
+          <div id="storage-diag" class="bmini"></div>
+          <div class="card">
+            <div class="ctitle"><span>Lighting &amp; Atmosphere</span></div>
+            <div class="grid3">
+              <div class="fld"><label>Ambient</label><input type="color" id="l-amb-col" /></div>
+              <div class="fld"><label>Key Light</label><input type="color" id="l-key-col" /></div>
+              <div class="fld"><label>Accent</label><input type="color" id="l-acc-col" /></div>
+            </div>
+            <div class="row">
+              <div class="fld"><label>Ambient (<span id="l-amb-val"></span>)</label><input type="range" id="l-amb-int" min="0" max="2.5" step="0.05" /></div>
+              <div class="fld"><label>Key (<span id="l-key-val"></span>)</label><input type="range" id="l-key-int" min="0" max="4" step="0.05" /></div>
+            </div>
+            <div class="row">
+              <button id="l-acc-toggle">Accent: ON</button>
+              <div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ctitle"><span>Named Approved Snapshots</span></div>
+            <div class="row">
+              <input type="text" id="snap-name" placeholder="Snapshot name (e.g. Approved v1)" />
+              <button id="save-snap-btn" class="good">Save</button>
+            </div>
+            <div id="snap-list"></div>
+          </div>
+          <div class="card">
+            <div class="ctitle"><span>Project Backup &amp; Storage</span></div>
+            <div class="row">
+              <button id="force-save-btn">Save Now</button>
+              <button id="export-btn" class="primary">Download .json</button>
+              <label class="file-lbl">Restore .json<input id="import-input" type="file" accept=".json,application/json,text/plain" style="display:none" /></label>
+              <button id="reset-btn" class="danger">Reset</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ctitle"><span>AI Context &amp; Patch Runner</span><button id="copy-ctx-btn">Copy Context</button></div>
+            <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON, e.g. {"ops":[{"op":"update","id":"bed_01","changes":{"material":{"color":"#7a3030"}}}]}'></textarea>
+            <div class="row" style="margin-top:6px"><button id="apply-patch-btn" class="primary">Validate &amp; Apply Patch</button></div>
+            <div class="ctitle" style="margin-top:4px"><span>Latest Modification Report</span></div>
+            <pre id="mod-report" class="rpre">No edits recorded yet.</pre>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer id="toast">Ready. Tap an object to select; 1-finger drag to orbit, 2-finger pinch to zoom.</footer>
+  </div>
+
+  <!-- CLASSIC NON-MODULE BOOT GUARD -->
+  <script>
+    (function () {
+      const diagEl = document.getElementById('diag-panel');
+      const logEl = document.getElementById('diag-log');
+      const telEl = document.getElementById('telemetry');
+      const selfBtn = document.getElementById('selftest-btn');
+      const lines = [];
+      let bootOk = false, bootFailed = false, stage = 'Stage 1/5: Pre-flight WebGL';
+
+      const draw = (m) => { if (m) diagEl.className = m; logEl.innerHTML = lines.join('<br>'); };
+      window.__bootLog = (msg) => { lines.push(msg); draw(); };
+      window.__setStage = (s) => { if (!bootFailed && !bootOk) { stage = s; telEl.textContent = s; window.__bootLog('[STAGE] ' + s); } };
+      window.__bootFail = (title, detail) => {
+        if (bootOk) { window.__bootLog('<strong style="color:#ff7b72">[RUNTIME] ' + title + '</strong>: ' + String(detail || '').replace(/</g, '&lt;')); diagEl.className = 'error'; return; }
+        if (bootFailed) return;
+        bootFailed = true; clearTimeout(tid); telEl.textContent = 'BOOT FAILED at ' + stage;
+        window.__bootLog('<strong style="color:#ff7b72">[FAILED] ' + title + '</strong>');
+        if (detail) window.__bootLog(String(detail).replace(/</g, '&lt;'));
+        draw('error');
+      };
+      window.__bootSuccess = () => {
+        if (bootFailed) return;
+        bootOk = true; clearTimeout(tid);
+        window.__bootLog('<strong style="color:#3fb950">[OK] First retro 3D frame rendered!</strong>');
+        selfBtn.style.display = 'inline-flex'; diagEl.className = 'ok hidden';
+      };
+
+      document.getElementById('toggle-diag').onclick = () => diagEl.classList.toggle('hidden');
+      window.addEventListener('error', (e) => window.__bootFail('Runtime/Load Error', (e.message || 'Resource failed') + ' | ' + (e.filename || e.target?.src || 'module')), true);
+      window.addEventListener('unhandledrejection', (e) => window.__bootFail('Async Rejection', e.reason?.message || String(e.reason || 'Unknown')));
+
+      window.__bootLog('Origin: ' + location.origin + ' | Protocol: ' + location.protocol + ' | Online: ' + navigator.onLine);
+      try {
+        const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) window.__bootFail('WebGL Unsupported', 'Context returned null.');
+        else {
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'hidden';
+          const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }'); gl.compileShader(vs);
+          const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor=vec4(1.0); }'); gl.compileShader(fs);
+          if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS) || !gl.getShaderParameter(fs, gl.COMPILE_STATUS)) window.__bootFail('Shader Error', gl.getShaderInfoLog(vs) + ' ' + gl.getShaderInfoLog(fs));
+          else { window.__bootLog('WebGL OK: ' + gl.getParameter(gl.VERSION) + ' | GPU: ' + gpu); window.__setStage('Stage 2/5: Loading UI & Three.js...'); }
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+      } catch (err) { window.__bootFail('Pre-Flight WebGL Exception', err.message); }
+
+      const tid = setTimeout(() => { if (!bootOk && !bootFailed) window.__bootFail('Startup Timeout (8s) at ' + stage, 'Module or Three.js CDN stalled.'); }, 8000);
+    })();
+  </script>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    try {
+      window.__setStage('Stage 2/5: Importing ./src/ui.js & Three.js...');
+      const { bootStudio } = await import('./src/ui.js');
+      await bootStudio();
+    } catch (err) {
+      window.__bootFail('Module Import / Init Error', err?.message || String(err));
+    }
+  </script>
+</body>
+</html>
