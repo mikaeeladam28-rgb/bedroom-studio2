@@ -553,4 +553,44 @@ export class RetroSceneRenderer {
       try {
         this.controls.update();
         this.renderer.setRenderTarget(this.renderTarget);
-        this.renderer
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.camera);
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.postScene, this.postCamera);
+
+        if (!this._firstFrameDone) {
+          const gl = this.renderer.getContext(), err = gl.getError();
+          this._firstFrameDone = true;
+          if (err !== gl.NO_ERROR) this.onError(new Error(`WebGL error: 0x${err.toString(16)}`));
+          else this.onFirstFrame();
+        }
+      } catch (err) {
+        this._disposed = true;
+        cancelAnimationFrame(this._rafId);
+        this.onError(err);
+        return;
+      }
+      this._fpsFrames++;
+      if (now - this._fpsStart >= 1000) {
+        this._measuredFps = Math.round((this._fpsFrames * 1000) / (now - this._fpsStart));
+        this._fpsFrames = 0;
+        this._fpsStart = now;
+      }
+    };
+    this._rafId = requestAnimationFrame(loop);
+  }
+
+  dispose() {
+    this._disposed = true;
+    cancelAnimationFrame(this._rafId);
+    this._ro?.disconnect();
+    this._unsubs?.forEach((u) => u());
+    for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
+    this.textures.disposeAll();
+    this.renderTarget?.dispose();
+    this.postQuad?.geometry.dispose();
+    this.postMat?.dispose();
+    this.controls?.dispose();
+    this.renderer?.dispose();
+  }
+}
