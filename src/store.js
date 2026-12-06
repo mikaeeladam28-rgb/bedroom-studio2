@@ -223,4 +223,39 @@ export class SceneStore {
     }
     this._assets.textures[asset.id] = cloneJSON(asset);
     this._emit('assets:changed', { textures: cloneJSON(this._assets.textures), addedId: asset.id });
- 
+    return { ok: true, asset: cloneJSON(asset) };
+  }
+
+  removeTextureAsset(id) {
+    if (!this._assets.textures[id]) return { ok: false, errors: [`Texture "${id}" not found.`] };
+    delete this._assets.textures[id];
+    this._emit('assets:changed', { textures: cloneJSON(this._assets.textures), removedId: id });
+    return { ok: true };
+  }
+
+  exportBundle() {
+    return {
+      bundleVersion: BUNDLE_VERSION,
+      exportedAt: new Date().toISOString(),
+      activeScene: cloneJSON(this._doc),
+      snapshots: cloneJSON(this._snaps),
+      assets: cloneJSON(this._assets)
+    };
+  }
+
+  loadBundle(b) {
+    const c = validateProjectBundle(b);
+    if (!c.valid) return { ok: false, errors: c.errors };
+    this._doc = cloneJSON(b.activeScene);
+    this._snaps = cloneJSON(b.snapshots);
+    this._assets = { textures: cloneJSON(b.assets?.textures || {}) };
+    this._undo = [];
+    this._redo = [];
+    this._lastReport = null;
+    this._emit('assets:changed', { textures: cloneJSON(this._assets.textures) });
+    this._emit('scene:loaded', { doc: this.getDoc() });
+    this._emit('snapshots:changed', this.listSnapshots());
+    this._emit('history:changed', this.getHistoryState());
+    return { ok: true };
+  }
+}
