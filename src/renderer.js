@@ -91,6 +91,7 @@ export class RetroSceneRenderer {
       this._initPostProcess();
       this._bindStoreEvents();
       this._bindTouchInteraction();
+      this._syncVaultTextures(this.store.getAssets?.().textures || {});
       this.loadFullScene(this.store.getDoc());
       this.start();
     } catch (err) {
@@ -134,6 +135,7 @@ export class RetroSceneRenderer {
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onContextLost(true); });
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
       this._initPostProcess();
+      this._syncVaultTextures(this.store.getAssets?.().textures || {});
       this.loadFullScene(this.store.getDoc());
       this.onContextLost(false);
     });
@@ -200,6 +202,31 @@ export class RetroSceneRenderer {
     this.camera.updateProjectionMatrix();
   }
 
+  _syncVaultTextures(texturesMap = {}, removedId = null) {
+    this.textures.syncCustomTextures(texturesMap, (readyId) => {
+      this._refreshObjectsUsingTexture(readyId);
+    });
+    if (removedId) {
+      this._refreshObjectsUsingTexture(removedId);
+    }
+  }
+
+  _refreshObjectsUsingTexture(texId) {
+    if (!texId || this._disposed) return;
+    const objects = this.store.getDoc().objects;
+    for (const obj of objects) {
+      if (obj.material?.textureId === texId || obj.material?.secondaryTextureId === texId) {
+        this._removeObjectMesh(obj.id);
+        this._addObjectMesh(obj);
+        if (this.selectedId === obj.id) {
+          this._selBox.setFromObject(this.meshRegistry.get(obj.id));
+          this._selHelper.visible = true;
+        }
+        this._singleUpdateCount++;
+      }
+    }
+  }
+
   _bindStoreEvents() {
     this._unsubs = [
       this.store.on('object:added', ({ object }) => { this._addObjectMesh(object); this._singleUpdateCount++; }),
@@ -209,6 +236,7 @@ export class RetroSceneRenderer {
         if (this.selectedId === id) this.selectObject(null, { notify: true });
         this._singleUpdateCount++;
       }),
+      this.store.on('assets:changed', ({ textures, removedId }) => this._syncVaultTextures(textures, removedId)),
       this.store.on('lighting:changed', ({ lighting }) => this._applyLighting(lighting)),
       this.store.on('camera:changed', ({ cameras }) => this.applyCameraPreset(cameras.activeId, cameras)),
       this.store.on('profile:changed', () => this._initPostProcess()),
@@ -353,7 +381,26 @@ export class RetroSceneRenderer {
   _buildArchetypeGroup(obj) {
     const g = new THREE.Group(), m = obj.material || {}, p = obj.props || {};
     const col = m.color || '#888888', sec = m.secondaryColor || '#333333', rough = m.roughness ?? 0.8;
+    const rep = m.textureRepeat || [1, 1];
+    const customTex = m.textureId ? this.textures.getCustomTexture(m.textureId, rep) : null;
+    const customTex2 = m.secondaryTextureId ? this.textures.getCustomTexture(m.secondaryTextureId, rep) : null;
+    const customMeta = m.textureId ? this.textures.getCustomMeta?.(m.textureId) : null;
+    const wantCutout = m.alphaCutout === true || (m.alphaCutout !== false && Boolean(customMeta?.hasAlpha));
+
     const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: o.roughness ?? rough, metalness: o.metalness ?? 0.05, ...o });
+    const applyTexOpts = (fallbackMap, extra = {}) => {
+      if (customTex) {
+        return std('#ffffff', {
+          map: customTex,
+          transparent: wantCutout,
+          alphaTest: wantCutout ? 0.35 : 0,
+          side: wantCutout ? THREE.DoubleSide : THREE.FrontSide,
+          ...extra
+        });
+      }
+      return fallbackMap ? std('#ffffff', { map: fallbackMap, ...extra }) : std(col, extra);
+    };
+
     const box = (w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
       const k = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
       k.position.set(x, y, z); k.rotation.set(rx, ry, rz); g.add(k); return k;
@@ -370,8 +417,10 @@ export class RetroSceneRenderer {
     switch (obj.archetype) {
       case 'room_shell': {
         const W = p.width || 5.2, H = p.height || 2.8, D = p.depth || 4.6;
-        const wm = std('#ffffff', { map: this.textures.getPlasterWall(col, [3, 2]), roughness: 0.95 });
-        pln(W, D, std('#ffffff', { map: this.textures.getWoodPlanks(sec, [4, 4]), roughness: 0.88 }), 0, 0, 0, -Math.PI / 2, 0);
+        const wallTex = customTex || this.textures.getPlasterWall(col, [3, 2]);
+        const floorTex = customTex2 || this.textures.getWoodPlanks(sec, [4, 4]);
+        const wm = std('#ffffff', { map: wallTex, roughness: 0.95 });
+        pln(W, D, std('#ffffff', { map: floorTex, roughness: 0.88 }), 0, 0, 0, -Math.PI / 2, 0);
         pln(W, D, std(p.ceilingColor || '#222b2e', { roughness: 0.95 }), 0, H, 0, Math.PI / 2, 0);
         [[W, H, 0, H / 2, -D / 2, 0], [W, H, 0, H / 2, D / 2, Math.PI], [D, H, -W / 2, H / 2, 0, Math.PI / 2], [D, H, W / 2, H / 2, 0, -Math.PI / 2]]
           .forEach(([pw, ph, x, y, z, ry]) => pln(pw, ph, wm, x, y, z, 0, ry));
@@ -380,24 +429,34 @@ export class RetroSceneRenderer {
         box(0.04, 0.1, D, tm, -W / 2 + 0.02, 0.05, 0); box(0.04, 0.1, D, tm, W / 2 - 0.02, 0.05, 0);
         break;
       }
+      case 'image_plane': {
+        const W = p.width || 1.0;
+        const H = p.height || (customMeta ? Number((W * (customMeta.height / customMeta.width)).toFixed(3)) : 1.0);
+        if (obj.contactShadow) this._addCS(g, W, 0.35);
+        const mat = customTex
+          ? std('#ffffff', { map: customTex, transparent: wantCutout, alphaTest: wantCutout ? 0.35 : 0, side: THREE.DoubleSide, roughness: 0.9 })
+          : std(col, { side: THREE.DoubleSide, roughness: 0.9 });
+        pln(W, H, mat, 0, H / 2, 0);
+        break;
+      }
       case 'door': {
         const W = p.width || 0.92, H = p.height || 2.08;
         box(W + 0.1, H + 0.05, 0.07, std(col), 0, (H + 0.05) / 2, 0);
-        box(W - 0.04, H - 0.02, 0.09, std('#ffffff', { map: this.textures.getWoodGrain(col) }), 0, H / 2, 0.01);
+        box(W - 0.04, H - 0.02, 0.09, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0.01);
         box(0.06, 0.06, 0.08, std(sec, { metalness: 0.4 }), W * 0.36, 0.96, 0.06);
         break;
       }
       case 'window_blinds': {
         const W = p.width || 1.35, H = p.height || 1.15, sl = p.slatCount || 10, sm = std('#2b3038');
         box(W + 0.1, H + 0.1, 0.06, std(col), 0, H / 2, 0);
-        pln(W, H, new THREE.MeshBasicMaterial({ color: m.emissive || '#1e324a' }), 0, H / 2, 0.035);
+        pln(W, H, customTex ? new THREE.MeshBasicMaterial({ map: customTex }) : new THREE.MeshBasicMaterial({ color: m.emissive || '#1e324a' }), 0, H / 2, 0.035);
         for (let i = 0; i < sl; i++) box(W - 0.04, 0.022, 0.045, sm, 0, 0.1 + (i / sl) * (H - 0.14), 0.055, 0.42);
         break;
       }
       case 'wardrobe': {
         const W = p.width || 1.1, H = p.height || 2.05, D = p.depth || 0.7;
         if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H - 0.06, D, std('#ffffff', { map: this.textures.getWoodGrain(col) }), 0, (H - 0.06) / 2, 0);
+        box(W, H - 0.06, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, (H - 0.06) / 2, 0);
         box(W + 0.06, 0.06, D + 0.05, std(sec), 0, H - 0.03, 0);
         box(0.02, H - 0.14, 0.02, std(sec), 0, (H - 0.06) / 2, D / 2 + 0.005);
         const hm = std('#9c8656');
@@ -410,21 +469,21 @@ export class RetroSceneRenderer {
         if (obj.contactShadow) this._addCS(g, W, D);
         box(W, 0.2, D, fm, 0, 0.16, 0); box(W, 0.85, 0.08, fm, 0, 0.425, -D / 2 + 0.04);
         box(W - 0.06, 0.22, D - 0.1, std('#9ea39b'), 0, 0.36, 0.02);
-        box(W - 0.02, 0.18, D * 0.7, std(col), 0, 0.4, 0.22);
+        box(W - 0.02, 0.18, D * 0.7, applyTexOpts(null), 0, 0.4, 0.22);
         box(0.62, 0.12, 0.34, std(p.pillowColor || '#b7b9ad'), 0, 0.51, -D / 2 + 0.32, 0.14);
         break;
       }
       case 'nightstand': {
         const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46, dm = std(sec);
         if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, std('#ffffff', { map: this.textures.getWoodGrain(col) }), 0, H / 2, 0);
+        box(W, H, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0);
         box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.72, D / 2 + 0.008);
         box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.28, D / 2 + 0.008);
         break;
       }
       case 'desk': {
         const W = p.width || 1.6, H = p.height || 0.76, D = p.depth || 0.85;
-        const wm = std('#ffffff', { map: this.textures.getWoodGrain(col) }), sm = std(sec);
+        const wm = applyTexOpts(this.textures.getWoodGrain(col)), sm = std(sec);
         if (obj.contactShadow) this._addCS(g, W, D);
         box(W, 0.05, D, wm, 0, H - 0.025, 0);
         box(0.06, H - 0.05, D - 0.06, sm, -W / 2 + 0.05, (H - 0.05) / 2, 0);
@@ -434,24 +493,24 @@ export class RetroSceneRenderer {
       }
       case 'desk_chair': {
         if (obj.contactShadow) this._addCS(g, 0.58, 0.58);
-        const mm = std(sec, { metalness: 0.3 }), fm = std(col);
+        const mm = std(sec, { metalness: 0.3 }), fm = applyTexOpts(null);
         cyl(0.24, 0.28, 0.06, 6, mm, 0, 0.03, 0); cyl(0.035, 0.035, 0.38, 8, mm, 0, 0.25, 0);
         box(0.48, 0.08, 0.46, fm, 0, 0.46, 0); box(0.06, 0.36, 0.05, mm, 0, 0.65, -0.23);
         box(0.44, 0.34, 0.07, fm, 0, 0.78, -0.22);
         break;
       }
       case 'rug':
-        box(p.width || 2.1, 0.016, p.depth || 1.7, std('#ffffff', { map: this.textures.getRugTexture(col, sec), roughness: 0.96 }), 0, 0.008, 0);
+        box(p.width || 2.1, 0.016, p.depth || 1.7, applyTexOpts(this.textures.getRugTexture(col, sec), { roughness: 0.96 }), 0, 0.008, 0);
         break;
       case 'wall_shelf': {
         const W = p.width || 0.95, D = p.depth || 0.24, n = p.mediaCount || 6, tc = ['#1b1d24', '#5c2222', '#263f59', '#3d3927'];
-        box(W, 0.04, D, std(col), 0, 0.02, D / 2);
+        box(W, 0.04, D, applyTexOpts(null), 0, 0.02, D / 2);
         for (let i = 0; i < n; i++) box(0.045, 0.16, 0.12, std(tc[i % tc.length]), -W / 2 + 0.1 + i * 0.065, 0.12, D / 2);
         break;
       }
       case 'crt_monitor': {
         if (obj.contactShadow) this._addCS(g, 0.46, 0.44);
-        const pm = std(col), st = this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...');
+        const pm = std(col), st = customTex || this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...');
         box(0.28, 0.05, 0.26, pm, 0, 0.025, 0); box(0.44, 0.38, 0.24, pm, 0, 0.24, 0.04); box(0.3, 0.28, 0.22, pm, 0, 0.24, -0.15);
         pln(0.35, 0.27, p.screenOn !== false ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163);
         break;
@@ -459,7 +518,7 @@ export class RetroSceneRenderer {
       case 'pc_tower': {
         const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44;
         if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, std(col), 0, H / 2, 0); box(W - 0.04, 0.045, 0.02, std(sec), 0, H - 0.08, D / 2 + 0.004);
+        box(W, H, D, applyTexOpts(null), 0, H / 2, 0); box(W - 0.04, 0.045, 0.02, std(sec), 0, H - 0.08, D / 2 + 0.004);
         box(0.02, 0.02, 0.02, p.powerLed !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#47d15a' }) : std('#222222'), -0.05, H * 0.45, D / 2 + 0.008);
         break;
       }
@@ -472,7 +531,7 @@ export class RetroSceneRenderer {
       case 'boombox': {
         if (obj.contactShadow) this._addCS(g, 0.38, 0.18);
         const sm = std(sec);
-        box(0.36, 0.17, 0.14, std(col), 0, 0.085, 0);
+        box(0.36, 0.17, 0.14, applyTexOpts(null), 0, 0.085, 0);
         cyl(0.052, 0.052, 0.02, 10, sm, -0.11, 0.085, 0.068, Math.PI / 2);
         cyl(0.052, 0.052, 0.02, 10, sm, 0.11, 0.085, 0.068, Math.PI / 2);
         box(0.2, 0.02, 0.03, sm, 0, 0.19, 0);
@@ -510,26 +569,26 @@ export class RetroSceneRenderer {
       case 'corkboard': {
         const W = p.width || 0.78, H = p.height || 0.52;
         box(W + 0.05, H + 0.05, 0.03, std(sec));
-        pln(W, H, std('#ffffff', { map: this.textures.getCorkboard(col) }), 0, 0, 0.017);
+        pln(W, H, applyTexOpts(this.textures.getCorkboard(col)), 0, 0, 0.017);
         break;
       }
       case 'poster':
-        pln(p.width || 0.56, p.height || 0.76, std('#ffffff', { map: this.textures.getPosterTexture(p.title || obj.id, col, sec), roughness: 0.85 }));
+        pln(p.width || 0.56, p.height || 0.76, applyTexOpts(this.textures.getPosterTexture(p.title || obj.id, col, sec), { roughness: 0.85 }));
         break;
       case 'coffee_mug': {
         const r = p.radius || 0.045, h = p.height || 0.1;
-        cyl(r, r * 0.9, h, 10, std(col), 0, h / 2, 0);
+        cyl(r, r * 0.9, h, 10, applyTexOpts(null), 0, h / 2, 0);
         cyl(r * 0.82, r * 0.82, 0.01, 10, std(sec), 0, h - 0.008, 0);
         box(0.018, h * 0.55, 0.035, std(col), r + 0.01, h * 0.52, 0);
         break;
       }
       case 'floor_papers': {
-        const n = p.sheetCount || 4, sm = std(col);
+        const n = p.sheetCount || 4, sm = applyTexOpts(null);
         for (let i = 0; i < n; i++) box(0.21, 0.004, 0.28, sm, (i - 1.5) * 0.08, i * 0.004 + 0.002, ((i % 2) - 0.5) * 0.09, 0, i * 0.55, 0);
         break;
       }
       default:
-        box(0.4, 0.4, 0.4, std(col), 0, 0.2, 0);
+        box(0.4, 0.4, 0.4, applyTexOpts(null), 0, 0.2, 0);
     }
     return g;
   }
