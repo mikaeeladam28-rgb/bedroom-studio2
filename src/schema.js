@@ -7,15 +7,42 @@ export const ALLOWED_CATEGORIES = ['architecture', 'furniture', 'electronics', '
 export const ALLOWED_ARCHETYPES = [
   'room_shell', 'door', 'window_blinds', 'wardrobe', 'bed', 'nightstand', 'desk', 'desk_chair',
   'rug', 'crt_monitor', 'pc_tower', 'keyboard', 'mouse', 'boombox', 'lava_lamp', 'desk_lamp',
-  'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers'
+  'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers', 'image_plane'
 ];
 export const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile'];
+export const ALLOWED_TEXTURE_SIZES = [64, 128, 256];
+export const ALLOWED_TEXTURE_MODES = ['tile', 'fit'];
+export const MAX_CUSTOM_TEXTURES = 24;
 export const ID_REGEX = /^[a-zA-Z0-9_-]{2,48}$/;
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isVec2 = (v, min = 0.1, max = 32) =>
+  Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max);
 const isVec3 = (v, min = -500, max = 500) =>
   Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max);
 const isHex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+
+function validateMaterialFields(mat, lbl) {
+  const e = [];
+  if (mat.secondaryColor !== undefined && !isHex(mat.secondaryColor)) e.push(`${lbl}.secondaryColor invalid.`);
+  if (mat.emissive !== undefined && !isHex(mat.emissive)) e.push(`${lbl}.emissive invalid.`);
+  if (mat.roughness !== undefined && (typeof mat.roughness !== 'number' || mat.roughness < 0 || mat.roughness > 1)) {
+    e.push(`${lbl}.roughness must be 0..1.`);
+  }
+  if (mat.textureId !== undefined && mat.textureId !== null && (typeof mat.textureId !== 'string' || !ID_REGEX.test(mat.textureId))) {
+    e.push(`${lbl}.textureId invalid.`);
+  }
+  if (mat.secondaryTextureId !== undefined && mat.secondaryTextureId !== null && (typeof mat.secondaryTextureId !== 'string' || !ID_REGEX.test(mat.secondaryTextureId))) {
+    e.push(`${lbl}.secondaryTextureId invalid.`);
+  }
+  if (mat.textureRepeat !== undefined && !isVec2(mat.textureRepeat, 0.1, 32)) {
+    e.push(`${lbl}.textureRepeat must be [rx, ry] within 0.1..32.`);
+  }
+  if (mat.alphaCutout !== undefined && typeof mat.alphaCutout !== 'boolean') {
+    e.push(`${lbl}.alphaCutout boolean expected.`);
+  }
+  return e;
+}
 
 export function validateSceneObject(o, lbl = 'object') {
   const e = [];
@@ -27,11 +54,10 @@ export function validateSceneObject(o, lbl = 'object') {
   if (!isPlain(o.transform) || !isVec3(o.transform.pos, -100, 100) || !isVec3(o.transform.rot, -Math.PI * 4, Math.PI * 4) || !isVec3(o.transform.scale, 0.05, 25)) {
     e.push(`${lbl}.transform invalid.`);
   }
-  if (!isPlain(o.material) || !isHex(o.material.color)) e.push(`${lbl}.material.color invalid.`);
-  if (o.material?.secondaryColor !== undefined && !isHex(o.material.secondaryColor)) e.push(`${lbl}.secondaryColor invalid.`);
-  if (o.material?.emissive !== undefined && !isHex(o.material.emissive)) e.push(`${lbl}.emissive invalid.`);
-  if (o.material?.roughness !== undefined && (typeof o.material.roughness !== 'number' || o.material.roughness < 0 || o.material.roughness > 1)) {
-    e.push(`${lbl}.roughness must be 0..1.`);
+  if (!isPlain(o.material) || !isHex(o.material.color)) {
+    e.push(`${lbl}.material.color invalid.`);
+  } else {
+    e.push(...validateMaterialFields(o.material, `${lbl}.material`));
   }
   if (o.visible !== undefined && typeof o.visible !== 'boolean') e.push(`${lbl}.visible boolean expected.`);
   if (o.contactShadow !== undefined && typeof o.contactShadow !== 'boolean') e.push(`${lbl}.contactShadow boolean expected.`);
@@ -96,7 +122,13 @@ export function validatePatch(patch, doc) {
     } else if (op.op === 'update') {
       if (!ids.has(op.id)) e.push(`${p}: "${op.id}" not found.`);
       if (!isPlain(op.changes)) e.push(`${p}.changes required.`);
-      else if ('id' in op.changes || 'archetype' in op.changes) e.push(`${p}: immutable id/archetype.`);
+      else {
+        if ('id' in op.changes || 'archetype' in op.changes) e.push(`${p}: immutable id/archetype.`);
+        if (op.changes.material) {
+          if (op.changes.material.color !== undefined && !isHex(op.changes.material.color)) e.push(`${p}.changes.material.color invalid.`);
+          e.push(...validateMaterialFields(op.changes.material, `${p}.changes.material`));
+        }
+      }
     } else if (op.op === 'remove') {
       if (!ids.has(op.id)) e.push(`${p}: "${op.id}" not found.`);
       else if (op.id === 'room_shell_01') e.push(`${p}: "room_shell_01" is protected.`);
@@ -110,6 +142,43 @@ export function validatePatch(patch, doc) {
   return { valid: e.length === 0, errors: e };
 }
 
+export function validateTextureAsset(asset, lbl = 'texture') {
+  const e = [];
+  if (!isPlain(asset)) return [`${lbl}: object required.`];
+  if (typeof asset.id !== 'string' || !ID_REGEX.test(asset.id)) e.push(`${lbl}.id invalid.`);
+  if (typeof asset.name !== 'string' || !asset.name.trim()) e.push(`${lbl}.name required.`);
+  if (typeof asset.width !== 'number' || asset.width < 1 || asset.width > 256) e.push(`${lbl}.width must be 1..256.`);
+  if (typeof asset.height !== 'number' || asset.height < 1 || asset.height > 256) e.push(`${lbl}.height must be 1..256.`);
+  if (typeof asset.hasAlpha !== 'boolean') e.push(`${lbl}.hasAlpha boolean expected.`);
+  if (!ALLOWED_TEXTURE_MODES.includes(asset.mode)) e.push(`${lbl}.mode must be tile or fit.`);
+  if (!ALLOWED_TEXTURE_SIZES.includes(asset.maxSize)) e.push(`${lbl}.maxSize must be 64, 128, or 256.`);
+  if (typeof asset.dataUrl !== 'string' || !/^data:image\/(png|webp|jpeg);base64,/.test(asset.dataUrl)) {
+    e.push(`${lbl}.dataUrl must be a base64 image data URL.`);
+  } else if (asset.dataUrl.length > 360000) {
+    e.push(`${lbl}.dataUrl exceeds 360 KB limit.`);
+  }
+  return e;
+}
+
+export function validateAssetsBlock(assets) {
+  const e = [];
+  if (!isPlain(assets)) return ['assets must be an object.'];
+  if (assets.textures !== undefined) {
+    if (!isPlain(assets.textures)) {
+      e.push('assets.textures must be a map object.');
+    } else {
+      const keys = Object.keys(assets.textures);
+      if (keys.length > MAX_CUSTOM_TEXTURES) e.push(`assets.textures exceeds max count (${MAX_CUSTOM_TEXTURES}).`);
+      keys.forEach((k) => {
+        const item = assets.textures[k];
+        e.push(...validateTextureAsset(item, `assets.textures.${k}`));
+        if (item && item.id !== k) e.push(`assets.textures.${k}.id must match key "${k}".`);
+      });
+    }
+  }
+  return e;
+}
+
 export function validateProjectBundle(b) {
   const e = [];
   if (!isPlain(b) || b.bundleVersion !== BUNDLE_VERSION) e.push('Invalid bundleVersion.');
@@ -120,5 +189,9 @@ export function validateProjectBundle(b) {
     if (!isPlain(s) || !s.name?.trim()) e.push(`snapshots[${i}] missing name.`);
     else { const r = validateSceneDocument(s.scene); if (!r.valid) e.push(...r.errors.map((x) => `snapshots[${i}].${x}`)); }
   });
+  // Backward-compatible: Milestone 1 backups without assets block remain valid
+  if (b?.assets !== undefined) {
+    e.push(...validateAssetsBlock(b.assets));
+  }
   return { valid: e.length === 0, errors: e };
 }
