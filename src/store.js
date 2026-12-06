@@ -1,5 +1,13 @@
 // src/store.js
-import { BUNDLE_VERSION, validateSceneDocument, validatePatch, validateProjectBundle } from './schema.js';
+import {
+  BUNDLE_VERSION,
+  MAX_CUSTOM_TEXTURES,
+  validateSceneDocument,
+  validatePatch,
+  validateTextureAsset,
+  validateAssetsBlock,
+  validateProjectBundle
+} from './schema.js';
 
 const cloneJSON = (d) => JSON.parse(JSON.stringify(d));
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -61,7 +69,7 @@ export function buildModificationReport(beforeDoc, afterDoc, { source = 'ai', su
 }
 
 export class SceneStore {
-  constructor(doc, { maxHistory = 40 } = {}) {
+  constructor(doc, { maxHistory = 40, initialAssets = null } = {}) {
     const c = validateSceneDocument(doc);
     if (!c.valid) throw new Error(c.errors.join('; '));
     this._doc = cloneJSON(doc);
@@ -69,9 +77,16 @@ export class SceneStore {
     this._undo = [];
     this._redo = [];
     this._snaps = [];
+    this._assets = { textures: {} };
+    if (initialAssets) {
+      const ac = validateAssetsBlock(initialAssets);
+      if (!ac.valid) throw new Error(ac.errors.join('; '));
+      this._assets = { textures: cloneJSON(initialAssets.textures || {}) };
+    }
     this._ls = new Map();
     this._lastReport = null;
   }
+
   getDoc() { return cloneJSON(this._doc); }
   getObject(id) { const f = this._doc.objects.find((o) => o.id === id); return f ? cloneJSON(f) : null; }
   getHistoryState() { return { canUndo: this._undo.length > 0, canRedo: this._redo.length > 0, undoCount: this._undo.length, redoCount: this._redo.length }; }
@@ -174,17 +189,38 @@ export class SceneStore {
     return { ok: true };
   }
 
-  exportBundle() { return { bundleVersion: BUNDLE_VERSION, exportedAt: new Date().toISOString(), activeScene: cloneJSON(this._doc), snapshots: cloneJSON(this._snaps) }; }
-
-  loadBundle(b) {
-    const c = validateProjectBundle(b);
-    if (!c.valid) return { ok: false, errors: c.errors };
-    this._doc = cloneJSON(b.activeScene);
-    this._snaps = cloneJSON(b.snapshots);
-    this._undo = []; this._redo = []; this._lastReport = null;
-    this._emit('scene:loaded', { doc: this.getDoc() });
-    this._emit('snapshots:changed', this.listSnapshots());
-    this._emit('history:changed', this.getHistoryState());
-    return { ok: true };
+  // --- ASSET VAULT (Textures stored separately from undo/redo history) ---
+  getAssets() {
+    return { textures: cloneJSON(this._assets.textures) };
   }
-}
+
+  getTextureAsset(id) {
+    const t = this._assets.textures[id];
+    return t ? cloneJSON(t) : null;
+  }
+
+  listTextureAssets() {
+    return Object.values(this._assets.textures).map((t) => ({
+      id: t.id,
+      name: t.name,
+      width: t.width,
+      height: t.height,
+      hasAlpha: t.hasAlpha,
+      mode: t.mode,
+      maxSize: t.maxSize,
+      dataUrl: t.dataUrl,
+      bytesApprox: Math.round((t.dataUrl.length * 3) / 4),
+      createdAt: t.createdAt
+    }));
+  }
+
+  addTextureAsset(asset) {
+    const errs = validateTextureAsset(asset, 'texture');
+    if (errs.length) return { ok: false, errors: errs };
+    const exists = Boolean(this._assets.textures[asset.id]);
+    if (!exists && Object.keys(this._assets.textures).length >= MAX_CUSTOM_TEXTURES) {
+      return { ok: false, errors: [`Max custom texture limit (${MAX_CUSTOM_TEXTURES}) reached. Delete unused textures first.`] };
+    }
+    this._assets.textures[asset.id] = cloneJSON(asset);
+    this._emit('assets:changed', { textures: cloneJSON(this._assets.textures), addedId: asset.id });
+ 
