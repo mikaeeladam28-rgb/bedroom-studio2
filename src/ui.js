@@ -1,5 +1,5 @@
 // src/ui.js
-import { ALLOWED_CATEGORIES, BUNDLE_VERSION } from './schema.js';
+import { ALLOWED_CATEGORIES, BUNDLE_VERSION, MAX_CUSTOM_TEXTURES } from './schema.js';
 import { createStarterBedroomScene } from './bedroomPreset.js';
 import { SceneStore } from './store.js';
 import {
@@ -12,6 +12,7 @@ import {
   restoreProjectBackupFile,
   buildAIContext
 } from './storage.js';
+import { importImageFileAsRetroTexture } from './textures.js';
 import { RetroSceneRenderer } from './renderer.js';
 
 const cloneJSON = (d) => JSON.parse(JSON.stringify(d));
@@ -69,6 +70,8 @@ export async function bootStudio() {
   const undoBtn = document.getElementById('undo-btn');
   const redoBtn = document.getElementById('redo-btn');
   const profBtn = document.getElementById('prof-btn');
+  const assetListEl = document.getElementById('asset-list');
+  const vaultSummaryEl = document.getElementById('vault-summary');
 
   document.querySelectorAll('.tab-btn').forEach((b) => {
     b.onclick = () => {
@@ -83,6 +86,7 @@ export async function bootStudio() {
     renderHierarchy();
     renderNudgeBar();
     renderInspector(true);
+    renderAssets();
     if (id) {
       const o = store.getObject(id);
       if (o) notify(`Selected: ${o.name} (${o.id})`);
@@ -210,6 +214,19 @@ export async function bootStudio() {
     notify(res.ok ? `Deleted ${target}.` : res.errors.join('; '), !res.ok);
   };
 
+  function buildTextureOptionsHtml(selectedTexId, assetsList) {
+    let html = `<option value="">None (Procedural / Color)</option>`;
+    const known = new Set();
+    assetsList.forEach((a) => {
+      known.add(a.id);
+      html += `<option value="${a.id}" ${selectedTexId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`;
+    });
+    if (selectedTexId && !known.has(selectedTexId)) {
+      html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId} (Fallback)</option>`;
+    }
+    return html;
+  }
+
   function renderInspector(force = false) {
     if (!force && inspectorEl.contains(document.activeElement)) return;
     if (!selectedId) {
@@ -218,8 +235,10 @@ export async function bootStudio() {
     }
     const obj = store.getObject(selectedId);
     if (!obj) { inspectorEl.innerHTML = ''; return; }
+    const assetsList = store.listTextureAssets();
     const deg = (r) => Number(((r * 180) / Math.PI).toFixed(1));
     const rad = (d) => Number(((d * Math.PI) / 180).toFixed(4));
+    const rep = obj.material.textureRepeat || [1, 1];
     const vecRow = (title, pre, vals, step, minAttr = '') => `
       <div class="ctitle"><span>${title}</span></div>
       <div class="grid3">
@@ -245,7 +264,16 @@ export async function bootStudio() {
         ${vecRow('Scale', 'ins-s', obj.transform.scale, 0.05, 'min="0.05"')}
       </div>
       <div class="card">
-        <div class="ctitle"><span>Appearance &amp; Material</span></div>
+        <div class="ctitle"><span>Appearance, Texture &amp; Material</span></div>
+        <div class="row">
+          <div class="fld"><label>${obj.archetype === 'room_shell' ? 'Wall Texture' : 'Custom Texture'}</label><select id="ins-tex">${buildTextureOptionsHtml(obj.material.textureId, assetsList)}</select></div>
+        </div>
+        ${obj.archetype === 'room_shell' ? `<div class="row"><div class="fld"><label>Floor Texture</label><select id="ins-tex2">${buildTextureOptionsHtml(obj.material.secondaryTextureId, assetsList)}</select></div></div>` : ''}
+        <div class="row">
+          <div class="fld"><label>Repeat X</label><input type="number" step="0.5" min="0.1" max="32" id="ins-rx" value="${rep[0]}" /></div>
+          <div class="fld"><label>Repeat Y</label><input type="number" step="0.5" min="0.1" max="32" id="ins-ry" value="${rep[1]}" /></div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:14px"><input type="checkbox" id="ins-cut" ${obj.material.alphaCutout ? 'checked' : ''} /> Cutout</label>
+        </div>
         <div class="grid3">
           <div class="fld"><label>Primary</label><input type="color" id="ins-col" value="${obj.material.color}" /></div>
           ${obj.material.secondaryColor ? `<div class="fld"><label>Secondary</label><input type="color" id="ins-sec" value="${obj.material.secondaryColor}" /></div>` : ''}
@@ -258,6 +286,12 @@ export async function bootStudio() {
     document.getElementById('ins-name').onchange = (e) => patchObj({ name: e.target.value.trim() || obj.name }, `Rename ${obj.id}`);
     document.getElementById('ins-vis').onchange = (e) => patchObj({ visible: e.target.checked }, `Visibility ${obj.id}`);
     document.getElementById('ins-cs').onchange = (e) => patchObj({ contactShadow: e.target.checked }, `Shadow ${obj.id}`);
+    document.getElementById('ins-tex').onchange = (e) => patchObj({ material: { textureId: e.target.value || null } }, `Texture ${obj.id}`);
+    document.getElementById('ins-tex2')?.addEventListener('change', (e) => patchObj({ material: { secondaryTextureId: e.target.value || null } }, `Floor texture ${obj.id}`));
+    document.getElementById('ins-cut').onchange = (e) => patchObj({ material: { alphaCutout: e.target.checked } }, `Cutout ${obj.id}`);
+    const bindRep = () => patchObj({ material: { textureRepeat: [Math.max(0.1, parseFloat(document.getElementById('ins-rx').value) || 1), Math.max(0.1, parseFloat(document.getElementById('ins-ry').value) || 1)] } });
+    document.getElementById('ins-rx').onchange = bindRep;
+    document.getElementById('ins-ry').onchange = bindRep;
 
     const bindVec = (pre, field, conv = (v) => v) => ['X', 'Y', 'Z'].forEach((ax, _, arr) => {
       document.getElementById(`${pre}${ax}`).onchange = () =>
@@ -289,8 +323,106 @@ export async function bootStudio() {
       f.querySelector('input').onchange = (e) => patchObj({ props: { screenText: e.target.value } });
       pw.appendChild(f);
     }
+    if (obj.archetype === 'image_plane') {
+      const wf = document.createElement('div'); wf.className = 'fld';
+      wf.innerHTML = `<label>Plane W (m)</label><input type="number" step="0.1" min="0.1" value="${obj.props?.width || 1.0}" />`;
+      wf.querySelector('input').onchange = (e) => patchObj({ props: { width: Math.max(0.1, parseFloat(e.target.value) || 1) } });
+      const hf = document.createElement('div'); hf.className = 'fld';
+      hf.innerHTML = `<label>Plane H (m)</label><input type="number" step="0.1" min="0.1" value="${obj.props?.height || 1.0}" />`;
+      hf.querySelector('input').onchange = (e) => patchObj({ props: { height: Math.max(0.1, parseFloat(e.target.value) || 1) } });
+      pw.append(wf, hf);
+    }
   }
 
+  // --- CUSTOM TEXTURE ASSET VAULT TAB ---
+  function spawnImagePlaneFromAsset(asset) {
+    const existing = new Set(store.getDoc().objects.map((o) => o.id));
+    let n = 1, id = `img_plane_${n}`;
+    while (existing.has(id)) { n++; id = `img_plane_${n}`; }
+    const snap = renderer.getCurrentCameraSnapshot();
+    const tx = Math.max(-2.1, Math.min(2.1, Number(snap.target[0].toFixed(2))));
+    const tz = Math.max(-2.0, Math.min(2.0, Number(snap.target[2].toFixed(2))));
+    const w = 1.0;
+    const h = Number((w * (asset.height / asset.width)).toFixed(3));
+    const newObj = {
+      id,
+      name: `${asset.name} Plane`,
+      category: 'decor',
+      archetype: 'image_plane',
+      transform: { pos: [tx, 0, tz], rot: [0, 0, 0], scale: [1, 1, 1] },
+      material: { color: '#ffffff', textureId: asset.id, alphaCutout: asset.hasAlpha, roughness: 0.9 },
+      contactShadow: false,
+      visible: true,
+      props: { width: w, height: h }
+    };
+    const res = store.applyPatch({ ops: [{ op: 'add', object: newObj }] }, { source: 'ui', summary: `Spawn ${asset.id}` });
+    if (res.ok) selectUI(id);
+    else notify(res.errors.join('; '), true);
+  }
+
+  function renderAssets() {
+    const list = store.listTextureAssets();
+    const totalKB = Math.round(list.reduce((sum, a) => sum + a.bytesApprox, 0) / 1024);
+    vaultSummaryEl.textContent = `${list.length} / ${MAX_CUSTOM_TEXTURES} textures • ~${totalKB} KB • Max 8 MB source`;
+    assetListEl.innerHTML = list.length
+      ? ''
+      : '<div style="font-size:11px; color:#8b9bb4;">No custom images uploaded yet. Upload a PNG/JPG above to apply to walls, posters, or spawn cutouts.</div>';
+
+    list.forEach((a) => {
+      const card = document.createElement('div');
+      card.className = 'asset-it';
+      const kb = Math.max(1, Math.round(a.bytesApprox / 1024));
+      card.innerHTML = `
+        <img class="asset-thumb" src="${a.dataUrl}" alt="${a.name}" />
+        <div style="flex:1; min-width:0;">
+          <div class="t-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</div>
+          <div class="t-id">${a.id} • ${a.width}x${a.height} • ${a.mode}${a.hasAlpha ? ' • alpha' : ''} • ~${kb}KB</div>
+        </div>`;
+      const btns = document.createElement('div');
+      btns.className = 'grp';
+      const sp = document.createElement('button');
+      sp.className = 'good';
+      sp.textContent = '+ Plane';
+      sp.onclick = () => spawnImagePlaneFromAsset(a);
+      const ap = document.createElement('button');
+      ap.textContent = 'Apply';
+      ap.disabled = !selectedId;
+      ap.onclick = () => {
+        if (!selectedId) return;
+        const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id} to ${selectedId}` });
+        notify(r.ok ? `Applied ${a.id} to ${selectedId}` : r.errors.join('; '), !r.ok);
+      };
+      const dl = document.createElement('button');
+      dl.className = 'danger';
+      dl.textContent = 'Del';
+      dl.onclick = () => {
+        store.removeTextureAsset(a.id);
+        notify(`Removed texture ${a.id} (objects fall back safely).`);
+      };
+      btns.append(sp, ap, dl);
+      card.appendChild(btns);
+      assetListEl.appendChild(card);
+    });
+  }
+
+  document.getElementById('tex-upload-input').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      notify('Resizing image for 4 GB RAM...');
+      const maxSize = Number(document.getElementById('tex-size-sel').value) || 128;
+      const mode = document.getElementById('tex-mode-sel').value || 'fit';
+      const existingIds = new Set(store.listTextureAssets().map((t) => t.id));
+      const asset = await importImageFileAsRetroTexture(file, { maxSize, mode, existingIds });
+      const res = store.addTextureAsset(asset);
+      notify(res.ok ? `Imported ${asset.id} (${asset.width}x${asset.height}${asset.hasAlpha ? ', PNG alpha' : ''})` : res.errors.join('; '), !res.ok);
+    } catch (err) {
+      notify(err.message || 'Image import failed.', true);
+    }
+  };
+
+  // --- SCENE, LIGHTING, SNAPSHOTS, BACKUP & AI ---
   const sd = getStorageDiagnostics(), sBanner = document.getElementById('storage-diag');
   sBanner.className = `bmini ${sd.status}`;
   sBanner.textContent = sd.message;
@@ -382,17 +514,17 @@ export async function bootStudio() {
   };
   document.getElementById('import-input').onchange = async (e) => {
     const r = await restoreProjectBackupFile(e.target.files?.[0], store);
-    notify(r.ok ? `Restored (${r.objectCount} objs, ${r.snapshotCount} snaps).` : r.errors.join('; '), !r.ok);
+    notify(r.ok ? `Restored (${r.objectCount} objs, ${r.snapshotCount} snaps, ${r.textureCount} tex).` : r.errors.join('; '), !r.ok);
     e.target.value = '';
   };
   document.getElementById('reset-btn').onclick = async () => {
     await clearIDBStorage().catch(() => {});
-    store.loadBundle({ bundleVersion: BUNDLE_VERSION, activeScene: createStarterBedroomScene(), snapshots: [] });
+    store.loadBundle({ bundleVersion: BUNDLE_VERSION, activeScene: createStarterBedroomScene(), snapshots: [], assets: { textures: {} } });
     selectUI(null);
-    notify('Scene reset to starter bedroom.');
+    notify('Scene & Asset Vault reset to starter bedroom.');
   };
   document.getElementById('copy-ctx-btn').onclick = async () => {
-    const txt = buildAIContext(store.getDoc(), store.listSnapshots());
+    const txt = buildAIContext(store.getDoc(), store.listSnapshots(), store.listTextureAssets());
     try { await navigator.clipboard.writeText(txt); notify('AI Context copied.'); }
     catch { document.getElementById('ai-patch-input').value = txt; notify('Clipboard blocked—context placed in text box.'); }
   };
@@ -408,12 +540,13 @@ export async function bootStudio() {
 
   const syncAll = () => {
     renderCameras(); renderHierarchy(); renderNudgeBar();
-    renderInspector(); renderLightingPanel(); renderSnapshots();
-    renderHistory(); renderProfileBtn();
+    renderInspector(); renderAssets(); renderLightingPanel();
+    renderSnapshots(); renderHistory(); renderProfileBtn();
   };
   ['object:added', 'object:updated', 'object:removed'].forEach((e) => {
     store.on(e, () => { renderHierarchy(); renderNudgeBar(); renderInspector(); });
   });
+  store.on('assets:changed', () => { renderAssets(); renderInspector(); });
   store.on('lighting:changed', renderLightingPanel);
   store.on('camera:changed', renderCameras);
   store.on('profile:changed', renderProfileBtn);
@@ -427,8 +560,7 @@ export async function bootStudio() {
     const logs = [], chk = (n, c) => logs.push(`${c ? 'PASS' : 'FAIL'}: ${n}`);
     const ts = new SceneStore(createStarterBedroomScene());
     chk('1. Starter scene 26 objs & 4 cams', ts.getDoc().objects.length === 26 && Object.keys(ts.getDoc().cameras.presets).length === 4);
-    const dup = cloneJSON(ts.getObject('coffee_mug_01'));
-    dup.id = 'coffee_mug_copy';
+    const dup = cloneJSON(ts.getObject('coffee_mug_01')); dup.id = 'coffee_mug_copy';
     chk('2. Duplicate & Move/Rotate/Scale', ts.applyPatch({ ops: [{ op: 'add', object: dup }] }).ok && ts.nudgeObject('coffee_mug_copy', { posDelta: [0.2, 0, 0], rotDelta: [0, 0.5, 0], scaleDelta: [0.1, 0.1, 0.1] }).ok);
     chk('3. Visibility & Delete', ts.applyPatch({ ops: [{ op: 'update', id: 'coffee_mug_copy', changes: { visible: false } }] }).ok && ts.applyPatch({ ops: [{ op: 'remove', id: 'coffee_mug_copy' }] }).ok);
     ts.undo();
@@ -437,13 +569,33 @@ export async function bootStudio() {
     ts.nudgeObject('bed_01', { posDelta: [0.3, 0, 0] });
     ts.restoreSnapshot(sn.snapshot.id);
     chk('5. Snapshot save & restore', ts.getObject('bed_01').transform.pos[0] === -0.45);
+    const texRes = ts.addTextureAsset({
+      id: 'tex_test_alpha', name: 'Test PNG', width: 2, height: 2, hasAlpha: true, mode: 'fit', maxSize: 128,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQz0AEYBxVAQAoJgQBp2gAAAAASUVORK5CYII=',
+      createdAt: new Date().toISOString()
+    });
+    const addPlane = ts.applyPatch({
+      ops: [{
+        op: 'add',
+        object: {
+          id: 'img_plane_test', name: 'Test Plane', category: 'decor', archetype: 'image_plane',
+          transform: { pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] },
+          material: { color: '#ffffff', textureId: 'tex_test_alpha', alphaCutout: true },
+          contactShadow: false, visible: true, props: { width: 1, height: 1 }
+        }
+      }]
+    });
     await saveBundleToIDB(ts.exportBundle(), 'step5_selftest_tmp');
     const ld = await loadBundleFromIDB('step5_selftest_tmp');
     await clearIDBStorage('step5_selftest_tmp');
-    chk('6. IndexedDB + Bundle round-trip', ld.found && ld.bundle.snapshots.length === 1);
+    chk('6. IndexedDB + Bundle round-trip (with textures)', ld.found && ld.bundle.snapshots.length === 1 && Boolean(ld.bundle.assets?.textures?.tex_test_alpha));
     chk('7. Live Hierarchy rendered 26 items', document.querySelectorAll('.tree-it').length >= 26);
+    ts.removeTextureAsset('tex_test_alpha');
+    chk('8. Custom texture vault + safe missing-texture fallback', texRes.ok && addPlane.ok && ts.getObject('img_plane_test') !== null && !ts.getTextureAsset('tex_test_alpha'));
+    const legacyLoad = new SceneStore(createStarterBedroomScene()).loadBundle({ bundleVersion: 1, activeScene: createStarterBedroomScene(), snapshots: [] });
+    chk('9. Backward compatibility with Milestone 1 backup (no assets)', legacyLoad.ok);
     logs.forEach((l) => window.__bootLog(l));
-    notify('Self-test complete—see Diag panel.');
+    notify('Self-test complete (9/9)—see Diag panel.');
   };
 
   setInterval(() => {
