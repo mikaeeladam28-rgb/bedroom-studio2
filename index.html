@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PS1 Scene Studio — Step 5</title>
+  <title>PS1 Scene Studio — Milestone 2A</title>
   <style>
     :root { --bg:#07090e; --p1:#10151f; --p2:#161d2b; --bd:#263247; --tx:#e6edf3; --mu:#8b9bb4; --ac:#2f81f7; --ok:#2ea043; --wn:#d29922; --er:#f85149; }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -32,7 +32,7 @@
     #nudge-bar.hidden { display:none; }
     #studio-dock { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--p1); }
     #dock-tabs { display:flex; border-bottom:1px solid var(--bd); background:#0c1018; flex-shrink:0; }
-    .tab-btn { flex:1; padding:10px 6px; font-size:12px; font-weight:600; color:var(--mu); background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; min-height:38px; }
+    .tab-btn { flex:1; padding:10px 4px; font-size:12px; font-weight:600; color:var(--mu); background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; min-height:38px; }
     .tab-btn.active { color:var(--tx); border-bottom-color:var(--ac); background:var(--p1); }
     .tab-pane { display:none; flex:1; min-height:0; overflow-y:auto; touch-action:pan-y; padding:10px; }
     .tab-pane.active { display:block; }
@@ -45,7 +45,7 @@
     }
     button, .file-lbl { background:#1d2636; color:var(--tx); border:1px solid #324057; border-radius:6px; padding:7px 10px; font-size:12px; min-height:34px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; white-space:nowrap; flex-shrink:0; }
     button:active { transform:scale(0.97); }
-    button.active, button.primary { background:#1f6feb; border-color:#58a6ff; }
+    button.active, button.primary, .file-lbl.primary { background:#1f6feb; border-color:#58a6ff; }
     button.good { background:#238636; border-color:#2ea043; }
     button.danger { background:#6e2024; border-color:#f85149; }
     button:disabled { opacity:0.4; pointer-events:none; }
@@ -55,7 +55,7 @@
     .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-bottom:8px; }
     .fld { display:flex; flex-direction:column; gap:3px; flex:1; min-width:70px; }
     .fld label { font-size:10px; color:var(--mu); }
-    input[type="text"], input[type="number"], textarea { width:100%; background:#0b0f17; color:var(--tx); border:1px solid #2e3b52; border-radius:6px; padding:7px 8px; font-size:13px; min-height:36px; }
+    input[type="text"], input[type="number"], select, textarea { width:100%; background:#0b0f17; color:var(--tx); border:1px solid #2e3b52; border-radius:6px; padding:7px 8px; font-size:13px; min-height:36px; }
     input[type="color"] { width:100%; height:36px; padding:2px; background:#0b0f17; border:1px solid #2e3b52; border-radius:6px; }
     input[type="range"] { width:100%; accent-color:var(--ac); height:28px; }
     input[type="checkbox"] { width:20px; height:20px; accent-color:var(--ac); }
@@ -67,6 +67,8 @@
     .t-name { font-size:13px; font-weight:500; }
     .t-id { font-size:10px; font-family:monospace; color:var(--mu); }
     .vis-btn { min-height:30px; padding:4px 8px; font-size:11px; }
+    .asset-it { display:flex; align-items:center; gap:8px; padding:8px; border-radius:6px; background:#121824; border:1px solid #232d40; margin-bottom:6px; }
+    .asset-thumb { width:42px; height:42px; object-fit:contain; image-rendering:pixelated; border-radius:4px; border:1px solid #2e3b52; background:repeating-conic-gradient(#1b2230 0% 25%, #121722 0% 50%) 50% / 10px 10px; flex-shrink:0; }
     #toast { font-size:11px; font-family:monospace; padding:5px 8px; background:#0c1018; border-top:1px solid var(--bd); color:#a5d6ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
     pre.rpre { background:#0b0f17; border:1px solid var(--bd); border-radius:6px; padding:8px; font-size:11px; font-family:monospace; white-space:pre-wrap; max-height:140px; overflow-y:auto; color:#c9d1d9; }
     .snap-it { display:flex; justify-content:space-between; align-items:center; gap:6px; padding:7px 0; border-bottom:1px solid #232d40; font-size:12px; }
@@ -95,7 +97,7 @@
     <div id="diag-panel">
       <div id="diag-log"></div>
       <div class="row" style="margin-top:6px;margin-bottom:0">
-        <button id="selftest-btn" class="primary" style="display:none">Run Step 5 Self-Test</button>
+        <button id="selftest-btn" class="primary" style="display:none">Run Step 5+2A Self-Test</button>
       </div>
     </div>
 
@@ -122,6 +124,7 @@
         <nav id="dock-tabs">
           <button class="tab-btn active" data-tab="hierarchy">Hierarchy</button>
           <button class="tab-btn" data-tab="inspector">Inspector</button>
+          <button class="tab-btn" data-tab="assets">Assets</button>
           <button class="tab-btn" data-tab="scene">Scene &amp; AI</button>
         </nav>
 
@@ -133,6 +136,37 @@
         <section id="tab-inspector" class="tab-pane">
           <div id="inspector-content">
             <div class="card" style="color:#8b9bb4;font-size:12px">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>
+          </div>
+        </section>
+
+        <section id="tab-assets" class="tab-pane">
+          <div class="card">
+            <div class="ctitle"><span>Import Custom Image / Texture</span></div>
+            <div class="row">
+              <div class="fld">
+                <label>Retro Size</label>
+                <select id="tex-size-sel">
+                  <option value="64">64px (Ultra PS1)</option>
+                  <option value="128" selected>128px (Default PS1)</option>
+                  <option value="256">256px (Crisp)</option>
+                </select>
+              </div>
+              <div class="fld">
+                <label>Aspect / Mode</label>
+                <select id="tex-mode-sel">
+                  <option value="fit" selected>Poster / Sign / Cutout (Fit)</option>
+                  <option value="tile">Wall / Floor Surface (Tile 1:1)</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:4px">
+              <label class="file-lbl primary">+ Upload Image (PNG / JPG)<input id="tex-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" /></label>
+            </div>
+            <div id="vault-summary" class="t-id">0 / 24 textures</div>
+          </div>
+          <div class="card">
+            <div class="ctitle"><span>Texture Vault</span></div>
+            <div id="asset-list"></div>
           </div>
         </section>
 
@@ -247,26 +281,13 @@
   </script>
 
   <script type="module">
-    const files = [
-      'three',
-      'three/addons/controls/OrbitControls.js',
-      './src/schema.js',
-      './src/bedroomPreset.js',
-      './src/store.js',
-      './src/storage.js',
-      './src/textures.js',
-      './src/renderer.js',
-      './src/ui.js'
-    ];
-    let current = '';
     try {
-      for (const f of files) {
-        current = f;
-        window.__setStage('Stage 2/5: Checking ' + f);
-        const mod = await import(f);
-        if (f === './src/ui.js') await mod.bootStudio();
-      }
+      window.__setStage('Stage 2/5: Importing ./src/ui.js & Three.js...');
+      const { bootStudio } = await import('./src/ui.js');
+      await bootStudio();
     } catch (err) {
-      window.__bootFail('Broken file: ' + current, (err?.message || err) + '\n' + (err?.stack || ''));
+      window.__bootFail('Module Import / Init Error', err?.message || String(err));
     }
   </script>
+</body>
+</html>
