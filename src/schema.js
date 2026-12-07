@@ -7,12 +7,25 @@ export const ALLOWED_CATEGORIES = ['architecture', 'furniture', 'electronics', '
 export const ALLOWED_ARCHETYPES = [
   'room_shell', 'door', 'window_blinds', 'wardrobe', 'bed', 'nightstand', 'desk', 'desk_chair',
   'rug', 'crt_monitor', 'pc_tower', 'keyboard', 'mouse', 'boombox', 'lava_lamp', 'desk_lamp',
-  'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers', 'image_plane'
+  'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers', 'image_plane',
+  'terrain_ground', 'structure_block', 'street_lamp', 'well_prop', 'entity_figure', 'particles_field', 'glb_model'
 ];
 export const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile'];
 export const ALLOWED_TEXTURE_SIZES = [64, 128, 256];
 export const ALLOWED_TEXTURE_MODES = ['tile', 'fit'];
 export const MAX_CUSTOM_TEXTURES = 24;
+export const MAX_CUSTOM_MODELS = 8;
+
+export const GLB_LIMITS = {
+  maxFileBytes: 3 * 1024 * 1024, // 3 MB file cap
+  maxTriangles: 25000,
+  maxNodes: 150,
+  maxMaterials: 16,
+  maxImages: 8,
+  maxImageDim: 1024,
+  maxDataUrlChars: 4200000 // ~3.1 MB base64 ceiling
+};
+
 export const ID_REGEX = /^[a-zA-Z0-9_-]{2,48}$/;
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -160,19 +173,52 @@ export function validateTextureAsset(asset, lbl = 'texture') {
   return e;
 }
 
+export function validateModelAsset(asset, lbl = 'model') {
+  const e = [];
+  if (!isPlain(asset)) return [`${lbl}: object required.`];
+  if (typeof asset.id !== 'string' || !ID_REGEX.test(asset.id)) e.push(`${lbl}.id invalid.`);
+  if (typeof asset.name !== 'string' || !asset.name.trim()) e.push(`${lbl}.name required.`);
+  if (typeof asset.triangles !== 'number' || asset.triangles < 1 || asset.triangles > GLB_LIMITS.maxTriangles) {
+    e.push(`${lbl}.triangles must be 1..${GLB_LIMITS.maxTriangles}.`);
+  }
+  if (typeof asset.nodes !== 'number' || asset.nodes < 1 || asset.nodes > GLB_LIMITS.maxNodes) {
+    e.push(`${lbl}.nodes must be 1..${GLB_LIMITS.maxNodes}.`);
+  }
+  if (typeof asset.materials !== 'number' || asset.materials < 0 || asset.materials > GLB_LIMITS.maxMaterials) {
+    e.push(`${lbl}.materials must be 0..${GLB_LIMITS.maxMaterials}.`);
+  }
+  if (typeof asset.dataUrl !== 'string' || !/^data:(model\/gltf-binary|application\/octet-stream);base64,/.test(asset.dataUrl)) {
+    e.push(`${lbl}.dataUrl must be a base64 GLB data URL.`);
+  } else if (asset.dataUrl.length > GLB_LIMITS.maxDataUrlChars) {
+    e.push(`${lbl}.dataUrl exceeds size limit.`);
+  }
+  return e;
+}
+
 export function validateAssetsBlock(assets) {
   const e = [];
   if (!isPlain(assets)) return ['assets must be an object.'];
   if (assets.textures !== undefined) {
-    if (!isPlain(assets.textures)) {
-      e.push('assets.textures must be a map object.');
-    } else {
+    if (!isPlain(assets.textures)) e.push('assets.textures must be a map object.');
+    else {
       const keys = Object.keys(assets.textures);
       if (keys.length > MAX_CUSTOM_TEXTURES) e.push(`assets.textures exceeds max count (${MAX_CUSTOM_TEXTURES}).`);
       keys.forEach((k) => {
         const item = assets.textures[k];
         e.push(...validateTextureAsset(item, `assets.textures.${k}`));
         if (item && item.id !== k) e.push(`assets.textures.${k}.id must match key "${k}".`);
+      });
+    }
+  }
+  if (assets.models !== undefined) {
+    if (!isPlain(assets.models)) e.push('assets.models must be a map object.');
+    else {
+      const keys = Object.keys(assets.models);
+      if (keys.length > MAX_CUSTOM_MODELS) e.push(`assets.models exceeds max count (${MAX_CUSTOM_MODELS}).`);
+      keys.forEach((k) => {
+        const item = assets.models[k];
+        e.push(...validateModelAsset(item, `assets.models.${k}`));
+        if (item && item.id !== k) e.push(`assets.models.${k}.id must match key "${k}".`);
       });
     }
   }
@@ -189,9 +235,6 @@ export function validateProjectBundle(b) {
     if (!isPlain(s) || !s.name?.trim()) e.push(`snapshots[${i}] missing name.`);
     else { const r = validateSceneDocument(s.scene); if (!r.valid) e.push(...r.errors.map((x) => `snapshots[${i}].${x}`)); }
   });
-  // Backward-compatible: Milestone 1 backups without assets block remain valid
-  if (b?.assets !== undefined) {
-    e.push(...validateAssetsBlock(b.assets));
-  }
+  if (b?.assets !== undefined) e.push(...validateAssetsBlock(b.assets));
   return { valid: e.length === 0, errors: e };
 }
