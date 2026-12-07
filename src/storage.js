@@ -126,11 +126,12 @@ export async function restoreProjectBackupFile(file, store, key = DEF_KEY) {
     ok: true,
     objectCount: parsed.activeScene.objects.length,
     snapshotCount: parsed.snapshots.length,
-    textureCount: Object.keys(parsed.assets?.textures || {}).length
+    textureCount: Object.keys(parsed.assets?.textures || {}).length,
+    modelCount: Object.keys(parsed.assets?.models || {}).length
   };
 }
 
-export function buildAIContext(doc, snaps = [], textureAssets = []) {
+export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = []) {
   const fmt = (a) => `[${a.map((n) => Number(n.toFixed(3))).join(', ')}]`;
   const lines = [
     `=== AI SCENE CONTEXT (Schema v${doc.schemaVersion}) ===`,
@@ -142,12 +143,16 @@ export function buildAIContext(doc, snaps = [], textureAssets = []) {
   lines.push(`Objects (${doc.objects.length}):`);
   doc.objects.forEach((o) => {
     const tex = o.material.textureId ? ` tex=${o.material.textureId}` : '';
-    const tex2 = o.material.secondaryTextureId ? ` tex2=${o.material.secondaryTextureId}` : '';
-    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${tex2}`);
+    const mdl = o.props?.modelId ? ` model=${o.props.modelId}` : '';
+    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${mdl}`);
   });
   if (textureAssets.length) {
     lines.push(`Custom Textures (${textureAssets.length}):`);
     textureAssets.forEach((t) => lines.push(`  - ${t.id} ("${t.name}") [${t.width}x${t.height} ${t.mode}${t.hasAlpha ? ' alpha' : ''}]`));
+  }
+  if (modelAssets.length) {
+    lines.push(`Custom GLB Models (${modelAssets.length}):`);
+    modelAssets.forEach((m) => lines.push(`  - ${m.id} ("${m.name}") [${m.triangles} tris]`));
   }
   if (snaps.length) lines.push(`Snapshots (${snaps.length}): ${snaps.map((s) => `"${s.name}"`).join(', ')}`);
   lines.push(`Allowed Ops: ${ALLOWED_PATCH_OPS.join(', ')} | Archetypes: ${ALLOWED_ARCHETYPES.join(', ')} | === END ===`);
