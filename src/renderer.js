@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RetroTextureLibrary } from './textures.js';
+import { RetroModelLibrary } from './models.js';
 
 export const RENDER_PROFILES = {
   performance: { id: 'performance', label: 'Perf', res43: [240, 180], res916: [216, 384], fpsCap: 24, colorLevels: 18.0, ditherStrength: 0.85, scanlineIntensity: 0.0, vignetteStrength: 0.15 },
@@ -74,8 +75,11 @@ export class RetroSceneRenderer {
     this.onFirstFrame = onFirstFrame || (() => {});
 
     this.textures = new RetroTextureLibrary();
+    this.models = new RetroModelLibrary();
     this.meshRegistry = new Map();
+    this._particleSystems = new Map();
     this.selectedId = null;
+
     this._disposed = false;
     this._rafId = null;
     this._firstFrameDone = false;
@@ -91,7 +95,7 @@ export class RetroSceneRenderer {
       this._initPostProcess();
       this._bindStoreEvents();
       this._bindTouchInteraction();
-      this._syncVaultTextures(this.store.getAssets?.().textures || {});
+      this._syncVaultAssets(this.store.getAssets?.() || {});
       this.loadFullScene(this.store.getDoc());
       this.start();
     } catch (err) {
@@ -112,18 +116,18 @@ export class RetroSceneRenderer {
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.08, 45);
+    this.camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.08, 65);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.09;
     this.controls.minDistance = 0.5;
-    this.controls.maxDistance = 11.0;
+    this.controls.maxDistance = 18.0;
     this.controls.maxPolarAngle = Math.PI * 0.92;
     this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
     this.ambientLight = new THREE.AmbientLight('#293545', 0.72);
-    this.keyLight = new THREE.PointLight('#ffe2b0', 1.65, 16, 1.3);
-    this.accentLight = new THREE.PointLight('#ffaa55', 1.15, 7, 1.5);
+    this.keyLight = new THREE.PointLight('#ffe2b0', 1.65, 22, 1.2);
+    this.accentLight = new THREE.PointLight('#ffaa55', 1.15, 12, 1.4);
     this.scene.add(this.ambientLight, this.keyLight, this.accentLight);
 
     this._selBox = new THREE.Box3();
@@ -135,7 +139,7 @@ export class RetroSceneRenderer {
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onContextLost(true); });
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
       this._initPostProcess();
-      this._syncVaultTextures(this.store.getAssets?.().textures || {});
+      this._syncVaultAssets(this.store.getAssets?.() || {});
       this.loadFullScene(this.store.getDoc());
       this.onContextLost(false);
     });
@@ -193,38 +197,52 @@ export class RetroSceneRenderer {
   _handleResize() {
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+    const aspectStr = this.store.getDoc().meta.aspect === '9:16' ? '9 / 16' : '4 / 3';
+    if (this.container.style.aspectRatio !== aspectStr) {
+      this.container.style.aspectRatio = aspectStr;
+    }
     const w = Math.max(120, this.container.clientWidth);
     const h = Math.max(120, this.container.clientHeight);
     this.renderer.setSize(w, h, false);
     this.renderer.domElement.style.width = `${w}px`;
     this.renderer.domElement.style.height = `${h}px`;
-    this.camera.aspect = this.store.getDoc().meta.aspect === '9:16' ? 9 / 16 : 4 / 3;
+    this.camera.aspect = aspectStr === '9 / 16' ? 9 / 16 : 4 / 3;
     this.camera.updateProjectionMatrix();
   }
 
-  _syncVaultTextures(texturesMap = {}, removedId = null) {
-    this.textures.syncCustomTextures(texturesMap, (readyId) => {
-      this._refreshObjectsUsingTexture(readyId);
-    });
-    if (removedId) {
-      this._refreshObjectsUsingTexture(removedId);
-    }
+  _syncVaultAssets({ textures = {}, models = {}, removedId = null, removedModelId = null } = {}) {
+    this.textures.syncCustomTextures(textures, (readyId) => this._refreshObjectsUsingTexture(readyId));
+    this.models.syncModels(models, (readyModelId) => this._refreshObjectsUsingModel(readyModelId));
+    if (removedId) this._refreshObjectsUsingTexture(removedId);
+    if (removedModelId) this._refreshObjectsUsingModel(removedModelId);
   }
 
   _refreshObjectsUsingTexture(texId) {
     if (!texId || this._disposed) return;
-    const objects = this.store.getDoc().objects;
-    for (const obj of objects) {
+    for (const obj of this.store.getDoc().objects) {
       if (obj.material?.textureId === texId || obj.material?.secondaryTextureId === texId) {
-        this._removeObjectMesh(obj.id);
-        this._addObjectMesh(obj);
-        if (this.selectedId === obj.id) {
-          this._selBox.setFromObject(this.meshRegistry.get(obj.id));
-          this._selHelper.visible = true;
-        }
-        this._singleUpdateCount++;
+        this._rebuildSingleObject(obj);
       }
     }
+  }
+
+  _refreshObjectsUsingModel(modelId) {
+    if (!modelId || this._disposed) return;
+    for (const obj of this.store.getDoc().objects) {
+      if (obj.archetype === 'glb_model' && obj.props?.modelId === modelId) {
+        this._rebuildSingleObject(obj);
+      }
+    }
+  }
+
+  _rebuildSingleObject(obj) {
+    this._removeObjectMesh(obj.id);
+    this._addObjectMesh(obj);
+    if (this.selectedId === obj.id) {
+      this._selBox.setFromObject(this.meshRegistry.get(obj.id));
+      this._selHelper.visible = true;
+    }
+    this._singleUpdateCount++;
   }
 
   _bindStoreEvents() {
@@ -236,10 +254,17 @@ export class RetroSceneRenderer {
         if (this.selectedId === id) this.selectObject(null, { notify: true });
         this._singleUpdateCount++;
       }),
-      this.store.on('assets:changed', ({ textures, removedId }) => this._syncVaultTextures(textures, removedId)),
+      this.store.on('assets:changed', (payload) => this._syncVaultAssets(payload)),
       this.store.on('lighting:changed', ({ lighting }) => this._applyLighting(lighting)),
       this.store.on('camera:changed', ({ cameras }) => this.applyCameraPreset(cameras.activeId, cameras)),
-      this.store.on('profile:changed', () => this._initPostProcess()),
+      this.store.on('profile:changed', () => {
+        this._initPostProcess();
+        // Rebuild particle systems cleanly so count cap adapts to Perf/Bal
+        for (const id of [...this._particleSystems.keys()]) {
+          const obj = this.store.getObject(id);
+          if (obj) this._rebuildSingleObject(obj);
+        }
+      }),
       this.store.on('scene:loaded', ({ doc }) => this.loadFullScene(doc))
     ];
   }
@@ -261,7 +286,9 @@ export class RetroSceneRenderer {
     this.raycaster.setFromCamera(ndc, this.camera);
     const targets = [];
     for (const [id, grp] of this.meshRegistry.entries()) {
-      if (id !== 'room_shell_01' && grp.visible) targets.push(grp);
+      if (id !== 'room_shell_01' && grp.visible && !this._particleSystems.has(id) && grp.userData.archetype !== 'terrain_ground') {
+        targets.push(grp);
+      }
     }
     const hits = this.raycaster.intersectObjects(targets, true);
     if (hits.length) {
@@ -288,10 +315,12 @@ export class RetroSceneRenderer {
   loadFullScene(doc) {
     this._rebuildCount++;
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
+    this._particleSystems.clear();
     doc.objects.forEach((o) => this._addObjectMesh(o));
     this._applyLighting(doc.lighting);
     this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
     this._initPostProcess();
+    this._handleResize();
     this.selectObject(this.selectedId && this.meshRegistry.has(this.selectedId) ? this.selectedId : null);
   }
 
@@ -330,6 +359,7 @@ export class RetroSceneRenderer {
   _addObjectMesh(obj) {
     const g = this._buildArchetypeGroup(obj);
     g.userData.objectId = obj.id;
+    g.userData.archetype = obj.archetype;
     g.visible = obj.visible !== false;
     g.position.set(...obj.transform.pos);
     g.rotation.set(...obj.transform.rot);
@@ -358,13 +388,17 @@ export class RetroSceneRenderer {
   }
 
   _removeObjectMesh(id) {
+    // Safeguard 4: Explicitly remove & dispose particle system before mesh cleanup
+    this._particleSystems.delete(id);
     const g = this.meshRegistry.get(id);
     if (!g) return;
     this.worldGroup.remove(g);
-    g.traverse((c) => {
-      if (c.geometry) c.geometry.dispose();
-      if (c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach((m) => m.dispose());
-    });
+    if (!g.userData.isModelClone) {
+      g.traverse((c) => {
+        if (c.geometry) c.geometry.dispose();
+        if (c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach((m) => m.dispose());
+      });
+    }
     this.meshRegistry.delete(id);
   }
 
@@ -391,11 +425,8 @@ export class RetroSceneRenderer {
     const applyTexOpts = (fallbackMap, extra = {}) => {
       if (customTex) {
         return std('#ffffff', {
-          map: customTex,
-          transparent: wantCutout,
-          alphaTest: wantCutout ? 0.35 : 0,
-          side: wantCutout ? THREE.DoubleSide : THREE.FrontSide,
-          ...extra
+          map: customTex, transparent: wantCutout, alphaTest: wantCutout ? 0.35 : 0,
+          side: wantCutout ? THREE.DoubleSide : THREE.FrontSide, ...extra
         });
       }
       return fallbackMap ? std('#ffffff', { map: fallbackMap, ...extra }) : std(col, extra);
@@ -427,6 +458,103 @@ export class RetroSceneRenderer {
         const tm = std(p.baseboardColor || '#1b1410');
         box(W, 0.1, 0.04, tm, 0, 0.05, -D / 2 + 0.02); box(W, 0.1, 0.04, tm, 0, 0.05, D / 2 - 0.02);
         box(0.04, 0.1, D, tm, -W / 2 + 0.02, 0.05, 0); box(0.04, 0.1, D, tm, W / 2 - 0.02, 0.05, 0);
+        break;
+      }
+      case 'terrain_ground': {
+        const W = p.width || 18, D = p.depth || 18;
+        pln(W, D, applyTexOpts(null, { roughness: 0.94 }), 0, 0, 0, -Math.PI / 2, 0);
+        break;
+      }
+      case 'structure_block': {
+        const W = p.width || 1.0, H = p.height || 1.0, D = p.depth || 1.0;
+        if (obj.contactShadow) this._addCS(g, W, D);
+        const extra = m.emissive ? { emissive: m.emissive, emissiveIntensity: 0.9 } : {};
+        box(W, H, D, applyTexOpts(null, extra), 0, H / 2, 0);
+        break;
+      }
+      case 'street_lamp': {
+        const H = p.height || 4.0, hw = p.headWidth || 0.42;
+        if (obj.contactShadow) this._addCS(g, 0.45, 0.45);
+        const pm = std(col, { metalness: 0.3 });
+        cyl(0.06, 0.09, H, 8, pm, 0, H / 2, 0);
+        box(0.08, 0.08, hw * 1.4, pm, 0, H - 0.04, hw * 0.55);
+        box(hw, 0.08, hw * 0.65, new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }), 0, H - 0.1, hw * 1.05);
+        break;
+      }
+      case 'well_prop': {
+        if (obj.contactShadow) this._addCS(g, 1.5, 1.5);
+        const stone = applyTexOpts(null), roofMat = std(sec);
+        cyl(0.68, 0.72, 0.78, 12, stone, 0, 0.39, 0);
+        cyl(0.54, 0.54, 0.04, 12, p.roofGlow ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff3b1f' }) : std('#090b0f'), 0, 0.77, 0);
+        box(0.09, 1.1, 0.09, roofMat, -0.58, 1.25, 0);
+        box(0.09, 1.1, 0.09, roofMat, 0.58, 1.25, 0);
+        box(1.5, 0.07, 0.92, roofMat, 0, 1.98, 0.36, 0.62, 0, 0);
+        box(1.5, 0.07, 0.92, roofMat, 0, 1.98, -0.36, -0.62, 0, 0);
+        if (p.roofGlow) {
+          box(0.45, 0.45, 0.03, new THREE.MeshBasicMaterial({ color: m.emissive || '#ff2a1a' }), 0, 2.02, 0.52, 0.62, 0, 0.78);
+        }
+        break;
+      }
+      case 'entity_figure': {
+        const L = p.limbScale || 1.0, pose = p.pose || 'idle';
+        if (obj.contactShadow) this._addCS(g, 0.65, 0.65);
+        const bm = std(col), sm = std(sec);
+        // Legs
+        box(0.15, 0.9 * L, 0.15, sm, -0.11, 0.45 * L, 0);
+        box(0.15, 0.9 * L, 0.15, sm, 0.11, 0.45 * L, 0);
+        // Torso
+        box(0.42, 0.68 * L, 0.24, bm, 0, 1.22 * L, 0);
+        // Head
+        box(0.24, 0.28, 0.24, bm, 0, 1.72 * L, 0);
+        // Arms
+        if (pose === 'reaching') {
+          box(0.12, 0.12, 0.72 * L, bm, -0.28, 1.44 * L, 0.34 * L);
+          box(0.12, 0.12, 0.72 * L, bm, 0.28, 1.44 * L, 0.34 * L);
+        } else {
+          const armH = pose === 'watcher' ? 0.76 * L : 0.88 * L;
+          box(0.11, armH, 0.11, bm, -0.29, 1.2 * L, 0, 0, 0, -0.06);
+          box(0.11, armH, 0.11, bm, 0.29, 1.2 * L, 0, 0, 0, 0.06);
+        }
+        if (p.glowingEyes) {
+          const em = new THREE.MeshBasicMaterial({ color: m.emissive || '#e6f0ff' });
+          box(0.045, 0.035, 0.03, em, -0.055, 1.74 * L, 0.125);
+          box(0.045, 0.035, 0.03, em, 0.055, 1.74 * L, 0.125);
+        }
+        break;
+      }
+      case 'particles_field': {
+        const cap = this._activeProfile?.id === 'performance' ? 150 : 280;
+        const count = Math.min(cap, Math.max(10, p.count || 140));
+        const W = p.width || 6.0, H = p.height || 4.0, D = p.depth || 6.0;
+        const kind = p.kind || 'dust';
+        const posArr = new Float32Array(count * 3);
+        const velArr = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+          posArr[i * 3] = (Math.random() - 0.5) * W;
+          posArr[i * 3 + 1] = (Math.random() - 0.5) * H;
+          posArr[i * 3 + 2] = (Math.random() - 0.5) * D;
+          velArr[i] = kind === 'rain' ? -(3.2 + Math.random() * 2.0)
+            : kind === 'embers' ? (0.35 + Math.random() * 0.55)
+            : -(0.22 + Math.random() * 0.35);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({
+          color: col, size: kind === 'rain' ? 0.05 : 0.07, transparent: true, opacity: 0.78, depthWrite: false
+        }));
+        g.add(pts);
+        this._particleSystems.set(obj.id, { points: pts, velocities: velArr, kind, W, H, D, count });
+        break;
+      }
+      case 'glb_model': {
+        const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null;
+        if (inst) {
+          g.userData.isModelClone = true;
+          g.add(inst);
+          if (obj.contactShadow) this._addCS(g, 0.9, 0.9);
+        } else {
+          box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
+        }
         break;
       }
       case 'image_plane': {
@@ -593,6 +721,21 @@ export class RetroSceneRenderer {
     return g;
   }
 
+  _stepParticles(dt) {
+    for (const sys of this._particleSystems.values()) {
+      const attr = sys.points.geometry.getAttribute('position');
+      const arr = attr.array;
+      const halfH = sys.H * 0.5;
+      for (let i = 0; i < sys.count; i++) {
+        let y = arr[i * 3 + 1] + sys.velocities[i] * dt;
+        if (y < -halfH) y = halfH;
+        if (y > halfH) y = -halfH;
+        arr[i * 3 + 1] = y;
+      }
+      attr.needsUpdate = true;
+    }
+  }
+
   getStats() {
     const [rw, rh] = this.store.getDoc().meta.aspect === '9:16' ? this._activeProfile.res916 : this._activeProfile.res43;
     return {
@@ -607,9 +750,12 @@ export class RetroSceneRenderer {
     const loop = (now) => {
       if (this._disposed) return;
       this._rafId = requestAnimationFrame(loop);
-      if (now - this._lastFrameMs < (1000 / this._activeProfile.fpsCap) - 1) return;
+      const elapsedMs = now - this._lastFrameMs;
+      if (elapsedMs < (1000 / this._activeProfile.fpsCap) - 1) return;
+      const dt = Math.min(0.1, Math.max(0.016, elapsedMs / 1000));
       this._lastFrameMs = now;
       try {
+        if (this._particleSystems.size > 0) this._stepParticles(dt);
         this.controls.update();
         this.renderer.setRenderTarget(this.renderTarget);
         this.renderer.clear();
@@ -645,7 +791,9 @@ export class RetroSceneRenderer {
     this._ro?.disconnect();
     this._unsubs?.forEach((u) => u());
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
+    this._particleSystems.clear();
     this.textures.disposeAll();
+    this.models.disposeAll();
     this.renderTarget?.dispose();
     this.postQuad?.geometry.dispose();
     this.postMat?.dispose();
