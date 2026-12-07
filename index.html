@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PS1 Scene Studio — Milestone 2A</title>
+  <title>PS1 Scene Studio — Milestone 2B</title>
   <style>
     :root { --bg:#07090e; --p1:#10151f; --p2:#161d2b; --bd:#263247; --tx:#e6edf3; --mu:#8b9bb4; --ac:#2f81f7; --ok:#2ea043; --wn:#d29922; --er:#f85149; }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -97,7 +97,7 @@
     <div id="diag-panel">
       <div id="diag-log"></div>
       <div class="row" style="margin-top:6px;margin-bottom:0">
-        <button id="selftest-btn" class="primary" style="display:none">Run Step 5+2A Self-Test</button>
+        <button id="selftest-btn" class="primary" style="display:none">Run 2B Self-Test (12)</button>
       </div>
     </div>
 
@@ -129,6 +129,17 @@
         </nav>
 
         <section id="tab-hierarchy" class="tab-pane active">
+          <div class="row">
+            <select id="add-prop-sel" style="flex:1">
+              <option value="structure_block">Block / Wall / Crate</option>
+              <option value="entity_figure">Horror Figure</option>
+              <option value="street_lamp">Street Lamp</option>
+              <option value="well_prop">Stone Well</option>
+              <option value="particles_field">Particles (Dust/Rain/Embers)</option>
+              <option value="terrain_ground">Ground Plane</option>
+            </select>
+            <button id="add-prop-btn" class="good">+ Add</button>
+          </div>
           <div class="row"><input type="text" id="tree-filter" placeholder="Filter objects by name or ID..." /></div>
           <div id="hierarchy-list"></div>
         </section>
@@ -141,7 +152,7 @@
 
         <section id="tab-assets" class="tab-pane">
           <div class="card">
-            <div class="ctitle"><span>Import Custom Image / Texture</span></div>
+            <div class="ctitle"><span>Custom Images &amp; Textures</span></div>
             <div class="row">
               <div class="fld">
                 <label>Retro Size</label>
@@ -152,26 +163,50 @@
                 </select>
               </div>
               <div class="fld">
-                <label>Aspect / Mode</label>
+                <label>Mode</label>
                 <select id="tex-mode-sel">
-                  <option value="fit" selected>Poster / Sign / Cutout (Fit)</option>
-                  <option value="tile">Wall / Floor Surface (Tile 1:1)</option>
+                  <option value="fit" selected>Poster / Sign / Cutout</option>
+                  <option value="tile">Wall / Floor (Tile 1:1)</option>
                 </select>
               </div>
             </div>
             <div class="row" style="margin-bottom:4px">
               <label class="file-lbl primary">+ Upload Image (PNG / JPG)<input id="tex-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" /></label>
             </div>
-            <div id="vault-summary" class="t-id">0 / 24 textures</div>
-          </div>
-          <div class="card">
-            <div class="ctitle"><span>Texture Vault</span></div>
+            <div id="vault-summary" class="t-id" style="margin-bottom:8px">0 / 24 textures</div>
             <div id="asset-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="ctitle"><span>Custom 3D Models (.glb)</span></div>
+            <div class="row" style="margin-bottom:4px">
+              <label class="file-lbl primary">+ Upload .glb Model<input id="glb-upload-input" type="file" style="display:none" /></label>
+            </div>
+            <div id="model-summary" class="t-id" style="margin-bottom:8px">0 / 8 models</div>
+            <div id="model-list"></div>
           </div>
         </section>
 
         <section id="tab-scene" class="tab-pane">
           <div id="storage-diag" class="bmini"></div>
+
+          <div class="card">
+            <div class="ctitle"><span>Starter Templates (Auto-Snapshots First)</span></div>
+            <div class="row" style="margin-bottom:0">
+              <select id="tpl-sel" style="flex:1"></select>
+              <button id="load-tpl-btn" class="primary">Load</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="ctitle"><span>Mood Presets (Reversible)</span></div>
+            <div class="row" style="margin-bottom:6px">
+              <select id="mood-sel" style="flex:1"></select>
+              <button id="apply-mood-btn" class="primary">Apply</button>
+            </div>
+            <button id="restore-mood-btn" disabled style="width:100%">Restore Previous Custom Lighting</button>
+          </div>
+
           <div class="card">
             <div class="ctitle"><span>Lighting &amp; Atmosphere</span></div>
             <div class="grid3">
@@ -188,6 +223,7 @@
               <div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div>
             </div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>Named Approved Snapshots</span></div>
             <div class="row">
@@ -196,6 +232,7 @@
             </div>
             <div id="snap-list"></div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>Project Backup &amp; Storage</span></div>
             <div class="row">
@@ -205,9 +242,10 @@
               <button id="reset-btn" class="danger">Reset</button>
             </div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>AI Context &amp; Patch Runner</span><button id="copy-ctx-btn">Copy Context</button></div>
-            <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON, e.g. {"ops":[{"op":"update","id":"bed_01","changes":{"material":{"color":"#7a3030"}}}]}'></textarea>
+            <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON...'></textarea>
             <div class="row" style="margin-top:6px"><button id="apply-patch-btn" class="primary">Validate &amp; Apply Patch</button></div>
             <div class="ctitle" style="margin-top:4px"><span>Latest Modification Report</span></div>
             <pre id="mod-report" class="rpre">No edits recorded yet.</pre>
@@ -222,11 +260,8 @@
   <!-- CLASSIC NON-MODULE BOOT GUARD -->
   <script>
     (function () {
-      const diagEl = document.getElementById('diag-panel');
-      const logEl = document.getElementById('diag-log');
-      const telEl = document.getElementById('telemetry');
-      const selfBtn = document.getElementById('selftest-btn');
-      const lines = [];
+      const diagEl = document.getElementById('diag-panel'), logEl = document.getElementById('diag-log');
+      const telEl = document.getElementById('telemetry'), selfBtn = document.getElementById('selftest-btn'), lines = [];
       let bootOk = false, bootFailed = false, stage = 'Stage 1/5: Pre-flight WebGL';
 
       const draw = (m) => { if (m) diagEl.className = m; logEl.innerHTML = lines.join('<br>'); };
