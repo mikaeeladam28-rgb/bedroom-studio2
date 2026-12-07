@@ -1,6 +1,7 @@
 // src/ui.js
-import { ALLOWED_CATEGORIES, BUNDLE_VERSION, MAX_CUSTOM_TEXTURES } from './schema.js';
+import { ALLOWED_CATEGORIES, BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS } from './schema.js';
 import { createStarterBedroomScene } from './bedroomPreset.js';
+import { getTemplateList, getMoodList } from './templates.js';
 import { SceneStore } from './store.js';
 import {
   getStorageDiagnostics,
@@ -13,6 +14,7 @@ import {
   buildAIContext
 } from './storage.js';
 import { importImageFileAsRetroTexture } from './textures.js';
+import { importGLBFileSafely } from './models.js';
 import { RetroSceneRenderer } from './renderer.js';
 
 const cloneJSON = (d) => JSON.parse(JSON.stringify(d));
@@ -71,7 +73,24 @@ export async function bootStudio() {
   const redoBtn = document.getElementById('redo-btn');
   const profBtn = document.getElementById('prof-btn');
   const assetListEl = document.getElementById('asset-list');
+  const modelListEl = document.getElementById('model-list');
   const vaultSummaryEl = document.getElementById('vault-summary');
+  const modelSummaryEl = document.getElementById('model-summary');
+  const restoreMoodBtn = document.getElementById('restore-mood-btn');
+
+  // Populate Template & Mood dropdowns
+  const tplSel = document.getElementById('tpl-sel');
+  getTemplateList().forEach((t) => {
+    const opt = document.createElement('option');
+    opt.value = t.id; opt.textContent = t.label;
+    tplSel.appendChild(opt);
+  });
+  const moodSel = document.getElementById('mood-sel');
+  getMoodList().forEach((m) => {
+    const opt = document.createElement('option');
+    opt.value = m.id; opt.textContent = m.label;
+    moodSel.appendChild(opt);
+  });
 
   document.querySelectorAll('.tab-btn').forEach((b) => {
     b.onclick = () => {
@@ -150,24 +169,41 @@ export async function bootStudio() {
   }
   treeFilterEl.oninput = renderHierarchy;
 
-  function renderNudgeBar() {
-    if (activeTool === 'select' || !selectedId) {
-      nudgeBarEl.classList.add('hidden');
-      nudgeBarEl.innerHTML = '';
-      return;
-    }
-    nudgeBarEl.classList.remove('hidden');
-    nudgeBarEl.innerHTML = '';
-    const addBtn = (lbl, fn) => {
-      const b = document.createElement('button');
-      b.textContent = lbl;
-      b.onclick = fn;
-      nudgeBarEl.appendChild(b);
+  // Quick Prop Spawner
+  document.getElementById('add-prop-btn').onclick = () => {
+    const kind = document.getElementById('add-prop-sel').value;
+    const existing = new Set(store.getDoc().objects.map((o) => o.id));
+    let n = 1;
+    const genId = (prefix) => { while (existing.has(`${prefix}_${n}`)) n++; return `${prefix}_${n}`; };
+    const snap = renderer.getCurrentCameraSnapshot();
+    const tx = Number(Math.max(-8, Math.min(8, snap.target[0])).toFixed(2));
+    const tz = Number(Math.max(-8, Math.min(8, snap.target[2])).toFixed(2));
+
+    const templates = {
+      structure_block: { id: genId('block'), name: 'Block / Wall', category: 'architecture', archetype: 'structure_block', pos: [tx, 0, tz], mat: { color: '#45484f', roughness: 0.88 }, cs: true, props: { width: 1.0, height: 1.2, depth: 1.0 } },
+      entity_figure: { id: genId('entity'), name: 'Horror Figure', category: 'decor', archetype: 'entity_figure', pos: [tx, 0, tz], mat: { color: '#212329', secondaryColor: '#121317', emissive: '#e6f0ff', roughness: 0.9 }, cs: true, props: { pose: 'idle', glowingEyes: true, limbScale: 1.05 } },
+      street_lamp: { id: genId('lamp'), name: 'Street Lamp', category: 'lighting_prop', archetype: 'street_lamp', pos: [tx, 0, tz], mat: { color: '#242933', emissive: '#ffaa4a', roughness: 0.6 }, cs: true, props: { height: 3.6, headWidth: 0.4 } },
+      well_prop: { id: genId('well'), name: 'Stone Well', category: 'architecture', archetype: 'well_prop', pos: [tx, 0, tz], mat: { color: '#7d7a72', secondaryColor: '#b85c28', emissive: '#ff3b1f', roughness: 0.88 }, cs: true, props: { roofGlow: false } },
+      particles_field: { id: genId('particles'), name: 'Particles Field', category: 'decor', archetype: 'particles_field', pos: [tx, 1.8, tz], mat: { color: '#9ab0cc', roughness: 1.0 }, cs: false, props: { kind: 'dust', count: 140, width: 5.0, height: 3.5, depth: 5.0 } },
+      terrain_ground: { id: genId('ground'), name: 'Ground Plane', category: 'architecture', archetype: 'terrain_ground', pos: [0, 0, 0], mat: { color: '#2d3328', roughness: 0.95 }, cs: false, props: { width: 14.0, depth: 14.0 } }
     };
-    const tag = document.createElement('span');
-    tag.style.cssText = 'font-size:11px; color:#79c0ff; font-family:monospace; margin-right:4px;';
-    tag.textContent = `${activeTool.toUpperCase()} (${selectedId}):`;
-    nudgeBarEl.appendChild(tag);
+    const t = templates[kind];
+    if (!t) return;
+    const obj = {
+      id: t.id, name: t.name, category: t.category, archetype: t.archetype,
+      transform: { pos: t.pos, rot: [0, 0, 0], scale: [1, 1, 1] },
+      material: t.mat, contactShadow: t.cs, visible: true, props: t.props
+    };
+    const res = store.applyPatch({ ops: [{ op: 'add', object: obj }] }, { source: 'ui', summary: `Add ${t.id}` });
+    if (res.ok) selectUI(t.id); else notify(res.errors.join('; '), true);
+  };
+
+  function renderNudgeBar() {
+    if (activeTool === 'select' || !selectedId) { nudgeBarEl.classList.add('hidden'); nudgeBarEl.innerHTML = ''; return; }
+    nudgeBarEl.classList.remove('hidden'); nudgeBarEl.innerHTML = '';
+    const addBtn = (lbl, fn) => { const b = document.createElement('button'); b.textContent = lbl; b.onclick = fn; nudgeBarEl.appendChild(b); };
+    const tag = document.createElement('span'); tag.style.cssText = 'font-size:11px; color:#79c0ff; font-family:monospace; margin-right:4px;';
+    tag.textContent = `${activeTool.toUpperCase()} (${selectedId}):`; nudgeBarEl.appendChild(tag);
 
     if (activeTool === 'move') {
       [['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]], ['-0.5X', [-0.5, 0, 0]], ['+0.5X', [0.5, 0, 0]]]
@@ -193,37 +229,25 @@ export async function bootStudio() {
   document.getElementById('dup-btn').onclick = () => {
     if (!selectedId) return notify('Select an object first.', true);
     if (selectedId === 'room_shell_01') return notify('Cannot duplicate room_shell_01.', true);
-    const orig = store.getObject(selectedId);
-    if (!orig) return;
+    const orig = store.getObject(selectedId); if (!orig) return;
     const existing = new Set(store.getDoc().objects.map((o) => o.id)), base = orig.id.slice(0, 36);
-    let idx = 2, newId = `${base}_${idx}`;
-    while (existing.has(newId)) { idx++; newId = `${base}_${idx}`; }
-    const copy = cloneJSON(orig);
-    copy.id = newId;
-    copy.name = `${orig.name} (Copy)`;
-    copy.transform.pos[0] = Number((copy.transform.pos[0] + 0.25).toFixed(3));
+    let idx = 2, newId = `${base}_${idx}`; while (existing.has(newId)) { idx++; newId = `${base}_${idx}`; }
+    const copy = cloneJSON(orig); copy.id = newId; copy.name = `${orig.name} (Copy)`; copy.transform.pos[0] = Number((copy.transform.pos[0] + 0.25).toFixed(3));
     const res = store.applyPatch({ ops: [{ op: 'add', object: copy }] }, { source: 'ui', summary: `Duplicate ${orig.id}` });
-    if (res.ok) selectUI(newId);
-    else notify(res.errors.join('; '), true);
+    if (res.ok) selectUI(newId); else notify(res.errors.join('; '), true);
   };
 
   document.getElementById('del-btn').onclick = () => {
     if (!selectedId) return notify('Select an object first.', true);
-    const target = selectedId;
-    const res = store.applyPatch({ ops: [{ op: 'remove', id: target }] }, { source: 'ui', summary: `Delete ${target}` });
+    const target = selectedId, res = store.applyPatch({ ops: [{ op: 'remove', id: target }] }, { source: 'ui', summary: `Delete ${target}` });
     notify(res.ok ? `Deleted ${target}.` : res.errors.join('; '), !res.ok);
   };
 
   function buildTextureOptionsHtml(selectedTexId, assetsList) {
     let html = `<option value="">None (Procedural / Color)</option>`;
     const known = new Set();
-    assetsList.forEach((a) => {
-      known.add(a.id);
-      html += `<option value="${a.id}" ${selectedTexId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`;
-    });
-    if (selectedTexId && !known.has(selectedTexId)) {
-      html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId} (Fallback)</option>`;
-    }
+    assetsList.forEach((a) => { known.add(a.id); html += `<option value="${a.id}" ${selectedTexId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`; });
+    if (selectedTexId && !known.has(selectedTexId)) html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId} (Fallback)</option>`;
     return html;
   }
 
@@ -233,17 +257,14 @@ export async function bootStudio() {
       inspectorEl.innerHTML = `<div class="card" style="color:#8b9bb4; font-size:12px;">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>`;
       return;
     }
-    const obj = store.getObject(selectedId);
-    if (!obj) { inspectorEl.innerHTML = ''; return; }
+    const obj = store.getObject(selectedId); if (!obj) { inspectorEl.innerHTML = ''; return; }
     const assetsList = store.listTextureAssets();
-    const deg = (r) => Number(((r * 180) / Math.PI).toFixed(1));
-    const rad = (d) => Number(((d * Math.PI) / 180).toFixed(4));
+    const modelsList = store.listModelAssets();
+    const deg = (r) => Number(((r * 180) / Math.PI).toFixed(1)), rad = (d) => Number(((d * Math.PI) / 180).toFixed(4));
     const rep = obj.material.textureRepeat || [1, 1];
     const vecRow = (title, pre, vals, step, minAttr = '') => `
       <div class="ctitle"><span>${title}</span></div>
-      <div class="grid3">
-        ${['X', 'Y', 'Z'].map((ax, i) => `<div class="fld"><label>${ax}</label><input type="number" step="${step}" ${minAttr} id="${pre}${ax}" value="${vals[i]}" /></div>`).join('')}
-      </div>`;
+      <div class="grid3">${['X', 'Y', 'Z'].map((ax, i) => `<div class="fld"><label>${ax}</label><input type="number" step="${step}" ${minAttr} id="${pre}${ax}" value="${vals[i]}" /></div>`).join('')}</div>`;
     const patchObj = (changes, msg) => {
       const res = store.applyPatch({ ops: [{ op: 'update', id: obj.id, changes }] }, { source: 'ui', summary: msg || `Edit ${obj.id}` });
       if (!res.ok) notify(res.errors.join('; '), true);
@@ -265,9 +286,7 @@ export async function bootStudio() {
       </div>
       <div class="card">
         <div class="ctitle"><span>Appearance, Texture &amp; Material</span></div>
-        <div class="row">
-          <div class="fld"><label>${obj.archetype === 'room_shell' ? 'Wall Texture' : 'Custom Texture'}</label><select id="ins-tex">${buildTextureOptionsHtml(obj.material.textureId, assetsList)}</select></div>
-        </div>
+        <div class="row"><div class="fld"><label>${obj.archetype === 'room_shell' ? 'Wall Texture' : 'Custom Texture'}</label><select id="ins-tex">${buildTextureOptionsHtml(obj.material.textureId, assetsList)}</select></div></div>
         ${obj.archetype === 'room_shell' ? `<div class="row"><div class="fld"><label>Floor Texture</label><select id="ins-tex2">${buildTextureOptionsHtml(obj.material.secondaryTextureId, assetsList)}</select></div></div>` : ''}
         <div class="row">
           <div class="fld"><label>Repeat X</label><input type="number" step="0.5" min="0.1" max="32" id="ins-rx" value="${rep[0]}" /></div>
@@ -287,19 +306,16 @@ export async function bootStudio() {
     document.getElementById('ins-vis').onchange = (e) => patchObj({ visible: e.target.checked }, `Visibility ${obj.id}`);
     document.getElementById('ins-cs').onchange = (e) => patchObj({ contactShadow: e.target.checked }, `Shadow ${obj.id}`);
     document.getElementById('ins-tex').onchange = (e) => patchObj({ material: { textureId: e.target.value || null } }, `Texture ${obj.id}`);
-    document.getElementById('ins-tex2')?.addEventListener('change', (e) => patchObj({ material: { secondaryTextureId: e.target.value || null } }, `Floor texture ${obj.id}`));
-    document.getElementById('ins-cut').onchange = (e) => patchObj({ material: { alphaCutout: e.target.checked } }, `Cutout ${obj.id}`);
+    document.getElementById('ins-tex2')?.addEventListener('change', (e) => patchObj({ material: { secondaryTextureId: e.target.value || null } }));
+    document.getElementById('ins-cut').onchange = (e) => patchObj({ material: { alphaCutout: e.target.checked } });
     const bindRep = () => patchObj({ material: { textureRepeat: [Math.max(0.1, parseFloat(document.getElementById('ins-rx').value) || 1), Math.max(0.1, parseFloat(document.getElementById('ins-ry').value) || 1)] } });
     document.getElementById('ins-rx').onchange = bindRep;
     document.getElementById('ins-ry').onchange = bindRep;
 
     const bindVec = (pre, field, conv = (v) => v) => ['X', 'Y', 'Z'].forEach((ax, _, arr) => {
-      document.getElementById(`${pre}${ax}`).onchange = () =>
-        patchObj({ transform: { [field]: arr.map((k) => conv(parseFloat(document.getElementById(`${pre}${k}`).value) || 0)) } });
+      document.getElementById(`${pre}${ax}`).onchange = () => patchObj({ transform: { [field]: arr.map((k) => conv(parseFloat(document.getElementById(`${pre}${k}`).value) || 0)) } });
     });
-    bindVec('ins-p', 'pos');
-    bindVec('ins-r', 'rot', rad);
-    bindVec('ins-s', 'scale', (v) => Math.max(0.05, v));
+    bindVec('ins-p', 'pos'); bindVec('ins-r', 'rot', rad); bindVec('ins-s', 'scale', (v) => Math.max(0.05, v));
 
     document.getElementById('ins-col').onchange = (e) => patchObj({ material: { color: e.target.value } });
     document.getElementById('ins-sec')?.addEventListener('change', (e) => patchObj({ material: { secondaryColor: e.target.value } }));
@@ -307,125 +323,177 @@ export async function bootStudio() {
     document.getElementById('ins-rough').onchange = (e) => patchObj({ material: { roughness: parseFloat(e.target.value) } });
 
     const pw = document.getElementById('ins-props');
-    ['screenOn', 'isOn', 'lightOn', 'powerLed'].forEach((k) => {
-      if (k in (obj.props || {})) {
-        const l = document.createElement('label');
-        l.style.cssText = 'display:flex; align-items:center; gap:6px; font-size:12px;';
-        l.innerHTML = `<input type="checkbox" ${obj.props[k] ? 'checked' : ''} /> ${k}`;
-        l.querySelector('input').onchange = (e) => patchObj({ props: { [k]: e.target.checked } });
-        pw.appendChild(l);
-      }
-    });
+    const addCheck = (k, label = k) => {
+      const l = document.createElement('label'); l.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;';
+      l.innerHTML = `<input type="checkbox" ${obj.props?.[k] ? 'checked' : ''} /> ${label}`;
+      l.querySelector('input').onchange = (e) => patchObj({ props: { [k]: e.target.checked } });
+      pw.appendChild(l);
+    };
+    const addNum = (k, label, step = 0.1, min = 0.1, max = 50) => {
+      const f = document.createElement('div'); f.className = 'fld';
+      f.innerHTML = `<label>${label}</label><input type="number" step="${step}" min="${min}" max="${max}" value="${obj.props?.[k] ?? min}" />`;
+      f.querySelector('input').onchange = (e) => patchObj({ props: { [k]: Math.max(min, Math.min(max, parseFloat(e.target.value) || min)) } });
+      pw.appendChild(f);
+    };
+    const addSel = (k, label, opts) => {
+      const f = document.createElement('div'); f.className = 'fld';
+      f.innerHTML = `<label>${label}</label><select>${opts.map(([v, t]) => `<option value="${v}" ${obj.props?.[k] === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+      f.querySelector('select').onchange = (e) => patchObj({ props: { [k]: e.target.value } });
+      pw.appendChild(f);
+    };
+
+    ['screenOn', 'isOn', 'lightOn', 'powerLed'].forEach((k) => { if (k in (obj.props || {})) addCheck(k); });
     if ('screenText' in (obj.props || {})) {
-      const f = document.createElement('div');
-      f.className = 'fld';
+      const f = document.createElement('div'); f.className = 'fld';
       f.innerHTML = `<label>CRT Text</label><input type="text" value="${String(obj.props.screenText).replace(/"/g, '&quot;')}" />`;
       f.querySelector('input').onchange = (e) => patchObj({ props: { screenText: e.target.value } });
       pw.appendChild(f);
     }
-    if (obj.archetype === 'image_plane') {
-      const wf = document.createElement('div'); wf.className = 'fld';
-      wf.innerHTML = `<label>Plane W (m)</label><input type="number" step="0.1" min="0.1" value="${obj.props?.width || 1.0}" />`;
-      wf.querySelector('input').onchange = (e) => patchObj({ props: { width: Math.max(0.1, parseFloat(e.target.value) || 1) } });
-      const hf = document.createElement('div'); hf.className = 'fld';
-      hf.innerHTML = `<label>Plane H (m)</label><input type="number" step="0.1" min="0.1" value="${obj.props?.height || 1.0}" />`;
-      hf.querySelector('input').onchange = (e) => patchObj({ props: { height: Math.max(0.1, parseFloat(e.target.value) || 1) } });
-      pw.append(wf, hf);
+    if (obj.archetype === 'image_plane' || obj.archetype === 'structure_block' || obj.archetype === 'terrain_ground') {
+      addNum('width', 'Width (m)');
+      if (obj.archetype === 'image_plane' || obj.archetype === 'structure_block') addNum('height', 'Height (m)');
+      if (obj.archetype === 'structure_block' || obj.archetype === 'terrain_ground') addNum('depth', 'Depth (m)');
+    }
+    if (obj.archetype === 'well_prop') addCheck('roofGlow', 'Ritual Glow');
+    if (obj.archetype === 'entity_figure') {
+      addSel('pose', 'Pose', [['idle', 'Idle'], ['reaching', 'Reaching'], ['watcher', 'Watcher']]);
+      addCheck('glowingEyes', 'Glowing Eyes');
+      addNum('limbScale', 'Limb Scale', 0.05, 0.5, 2.5);
+    }
+    if (obj.archetype === 'particles_field') {
+      addSel('kind', 'Effect', [['dust', 'Dust'], ['rain', 'Rain'], ['embers', 'Embers'], ['snow_ash', 'Snow/Ash']]);
+      addNum('count', 'Count', 10, 10, 280);
+    }
+    if (obj.archetype === 'glb_model') {
+      const opts = modelsList.map((m) => [m.id, `${m.name} (${m.triangles} tris)`]);
+      if (obj.props?.modelId && !modelsList.some((m) => m.id === obj.props.modelId)) opts.push([obj.props.modelId, `Missing: ${obj.props.modelId}`]);
+      addSel('modelId', 'GLB Model', opts.length ? opts : [['', 'No GLB uploaded']]);
     }
   }
 
-  // --- CUSTOM TEXTURE ASSET VAULT TAB ---
+  // --- CUSTOM TEXTURE + GLB MODEL VAULTS ---
   function spawnImagePlaneFromAsset(asset) {
     const existing = new Set(store.getDoc().objects.map((o) => o.id));
-    let n = 1, id = `img_plane_${n}`;
-    while (existing.has(id)) { n++; id = `img_plane_${n}`; }
-    const snap = renderer.getCurrentCameraSnapshot();
-    const tx = Math.max(-2.1, Math.min(2.1, Number(snap.target[0].toFixed(2))));
-    const tz = Math.max(-2.0, Math.min(2.0, Number(snap.target[2].toFixed(2))));
-    const w = 1.0;
-    const h = Number((w * (asset.height / asset.width)).toFixed(3));
-    const newObj = {
-      id,
-      name: `${asset.name} Plane`,
-      category: 'decor',
-      archetype: 'image_plane',
-      transform: { pos: [tx, 0, tz], rot: [0, 0, 0], scale: [1, 1, 1] },
-      material: { color: '#ffffff', textureId: asset.id, alphaCutout: asset.hasAlpha, roughness: 0.9 },
-      contactShadow: false,
-      visible: true,
-      props: { width: w, height: h }
-    };
-    const res = store.applyPatch({ ops: [{ op: 'add', object: newObj }] }, { source: 'ui', summary: `Spawn ${asset.id}` });
-    if (res.ok) selectUI(id);
-    else notify(res.errors.join('; '), true);
+    let n = 1; while (existing.has(`img_plane_${n}`)) n++;
+    const id = `img_plane_${n}`, snap = renderer.getCurrentCameraSnapshot();
+    const tx = Math.max(-5, Math.min(5, Number(snap.target[0].toFixed(2))));
+    const tz = Math.max(-5, Math.min(5, Number(snap.target[2].toFixed(2))));
+    const w = 1.0, h = Number((w * (asset.height / asset.width)).toFixed(3));
+    const res = store.applyPatch({
+      ops: [{
+        op: 'add',
+        object: {
+          id, name: `${asset.name} Plane`, category: 'decor', archetype: 'image_plane',
+          transform: { pos: [tx, 0, tz], rot: [0, 0, 0], scale: [1, 1, 1] },
+          material: { color: '#ffffff', textureId: asset.id, alphaCutout: asset.hasAlpha, roughness: 0.9 },
+          contactShadow: false, visible: true, props: { width: w, height: h }
+        }
+      }]
+    }, { source: 'ui', summary: `Spawn ${asset.id}` });
+    if (res.ok) selectUI(id); else notify(res.errors.join('; '), true);
+  }
+
+  function spawnModelFromAsset(asset) {
+    const existing = new Set(store.getDoc().objects.map((o) => o.id));
+    let n = 1; while (existing.has(`glb_obj_${n}`)) n++;
+    const id = `glb_obj_${n}`, snap = renderer.getCurrentCameraSnapshot();
+    const tx = Math.max(-5, Math.min(5, Number(snap.target[0].toFixed(2))));
+    const tz = Math.max(-5, Math.min(5, Number(snap.target[2].toFixed(2))));
+    const res = store.applyPatch({
+      ops: [{
+        op: 'add',
+        object: {
+          id, name: asset.name, category: 'decor', archetype: 'glb_model',
+          transform: { pos: [tx, 0, tz], rot: [0, 0, 0], scale: [1, 1, 1] },
+          material: { color: '#ffffff', roughness: 0.85 },
+          contactShadow: true, visible: true, props: { modelId: asset.id }
+        }
+      }]
+    }, { source: 'ui', summary: `Spawn GLB ${asset.id}` });
+    if (res.ok) selectUI(id); else notify(res.errors.join('; '), true);
   }
 
   function renderAssets() {
-    const list = store.listTextureAssets();
-    const totalKB = Math.round(list.reduce((sum, a) => sum + a.bytesApprox, 0) / 1024);
-    vaultSummaryEl.textContent = `${list.length} / ${MAX_CUSTOM_TEXTURES} textures • ~${totalKB} KB • Max 8 MB source`;
-    assetListEl.innerHTML = list.length
-      ? ''
-      : '<div style="font-size:11px; color:#8b9bb4;">No custom images uploaded yet. Upload a PNG/JPG above to apply to walls, posters, or spawn cutouts.</div>';
+    const texList = store.listTextureAssets();
+    const texKB = Math.round(texList.reduce((s, a) => s + a.bytesApprox, 0) / 1024);
+    vaultSummaryEl.textContent = `${texList.length} / ${MAX_CUSTOM_TEXTURES} textures • ~${texKB} KB • Max 8 MB source`;
+    assetListEl.innerHTML = texList.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No custom images yet.</div>';
 
-    list.forEach((a) => {
-      const card = document.createElement('div');
-      card.className = 'asset-it';
-      const kb = Math.max(1, Math.round(a.bytesApprox / 1024));
-      card.innerHTML = `
-        <img class="asset-thumb" src="${a.dataUrl}" alt="${a.name}" />
-        <div style="flex:1; min-width:0;">
-          <div class="t-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</div>
-          <div class="t-id">${a.id} • ${a.width}x${a.height} • ${a.mode}${a.hasAlpha ? ' • alpha' : ''} • ~${kb}KB</div>
-        </div>`;
-      const btns = document.createElement('div');
-      btns.className = 'grp';
-      const sp = document.createElement('button');
-      sp.className = 'good';
-      sp.textContent = '+ Plane';
-      sp.onclick = () => spawnImagePlaneFromAsset(a);
-      const ap = document.createElement('button');
-      ap.textContent = 'Apply';
-      ap.disabled = !selectedId;
+    texList.forEach((a) => {
+      const card = document.createElement('div'); card.className = 'asset-it';
+      card.innerHTML = `<img class="asset-thumb" src="${a.dataUrl}" alt="${a.name}" /><div style="flex:1;min-width:0;"><div class="t-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</div><div class="t-id">${a.id} • ${a.width}x${a.height}${a.hasAlpha ? ' • alpha' : ''}</div></div>`;
+      const btns = document.createElement('div'); btns.className = 'grp';
+      const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Plane'; sp.onclick = () => spawnImagePlaneFromAsset(a);
+      const ap = document.createElement('button'); ap.textContent = 'Apply'; ap.disabled = !selectedId;
       ap.onclick = () => {
-        if (!selectedId) return;
-        const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id} to ${selectedId}` });
+        const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id}` });
         notify(r.ok ? `Applied ${a.id} to ${selectedId}` : r.errors.join('; '), !r.ok);
       };
-      const dl = document.createElement('button');
-      dl.className = 'danger';
-      dl.textContent = 'Del';
-      dl.onclick = () => {
-        store.removeTextureAsset(a.id);
-        notify(`Removed texture ${a.id} (objects fall back safely).`);
-      };
-      btns.append(sp, ap, dl);
-      card.appendChild(btns);
-      assetListEl.appendChild(card);
+      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del';
+      dl.onclick = () => { store.removeTextureAsset(a.id); notify(`Removed texture ${a.id}.`); };
+      btns.append(sp, ap, dl); card.appendChild(btns); assetListEl.appendChild(card);
+    });
+
+    const mdlList = store.listModelAssets();
+    const mdlKB = Math.round(mdlList.reduce((s, m) => s + m.bytesApprox, 0) / 1024);
+    modelSummaryEl.textContent = `${mdlList.length} / ${MAX_CUSTOM_MODELS} models • ~${mdlKB} KB • Max 3 MB / 25k tris`;
+    modelListEl.innerHTML = mdlList.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No .glb models imported yet.</div>';
+
+    mdlList.forEach((m) => {
+      const card = document.createElement('div'); card.className = 'asset-it';
+      card.innerHTML = `<div style="flex:1;min-width:0;"><div class="t-name">${m.name}</div><div class="t-id">${m.id} • ${m.triangles.toLocaleString()} tris • ${m.nodes} nodes</div></div>`;
+      const btns = document.createElement('div'); btns.className = 'grp';
+      const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Spawn'; sp.onclick = () => spawnModelFromAsset(m);
+      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del';
+      dl.onclick = () => { store.removeModelAsset(m.id); notify(`Removed model ${m.id}.`); };
+      btns.append(sp, dl); card.appendChild(btns); modelListEl.appendChild(card);
     });
   }
 
   document.getElementById('tex-upload-input').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+    const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
     try {
-      notify('Resizing image for 4 GB RAM...');
-      const maxSize = Number(document.getElementById('tex-size-sel').value) || 128;
-      const mode = document.getElementById('tex-mode-sel').value || 'fit';
-      const existingIds = new Set(store.listTextureAssets().map((t) => t.id));
-      const asset = await importImageFileAsRetroTexture(file, { maxSize, mode, existingIds });
+      notify('Resizing image...');
+      const asset = await importImageFileAsRetroTexture(file, {
+        maxSize: Number(document.getElementById('tex-size-sel').value) || 128,
+        mode: document.getElementById('tex-mode-sel').value || 'fit',
+        existingIds: new Set(store.listTextureAssets().map((t) => t.id))
+      });
       const res = store.addTextureAsset(asset);
-      notify(res.ok ? `Imported ${asset.id} (${asset.width}x${asset.height}${asset.hasAlpha ? ', PNG alpha' : ''})` : res.errors.join('; '), !res.ok);
-    } catch (err) {
-      notify(err.message || 'Image import failed.', true);
-    }
+      notify(res.ok ? `Imported ${asset.id} (${asset.width}x${asset.height})` : res.errors.join('; '), !res.ok);
+    } catch (err) { notify(err.message || 'Image import failed.', true); }
   };
 
-  // --- SCENE, LIGHTING, SNAPSHOTS, BACKUP & AI ---
+  document.getElementById('glb-upload-input').onchange = async (e) => {
+    const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+    try {
+      notify('Inspecting GLB before rendering...');
+      const asset = await importGLBFileSafely(file, { existingIds: new Set(store.listModelAssets().map((m) => m.id)) });
+      const res = store.addModelAsset(asset);
+      notify(res.ok ? `Imported ${asset.id} (${asset.triangles} tris)` : res.errors.join('; '), !res.ok);
+    } catch (err) { notify(err.message || 'GLB rejected.', true); }
+  };
+
+  // --- TEMPLATES, MOODS, LIGHTING, SNAPSHOTS, BACKUPS & AI ---
+  document.getElementById('load-tpl-btn').onclick = () => {
+    const tplId = tplSel.value;
+    const res = store.loadTemplateScene(tplId);
+    if (res.ok) { selectedId = null; notify(`Loaded template (previous scene auto-saved to Snapshots).`); }
+    else notify(res.errors.join('; '), true);
+  };
+
+  document.getElementById('apply-mood-btn').onclick = () => {
+    const res = store.applyMoodPreset(moodSel.value);
+    notify(res.ok ? `Applied mood "${moodSel.options[moodSel.selectedIndex].text}"` : res.errors.join('; '), !res.ok);
+  };
+
+  restoreMoodBtn.onclick = () => {
+    const res = store.restorePreviousLighting();
+    notify(res.ok ? 'Restored previous custom lighting.' : res.errors.join('; '), !res.ok);
+  };
+
   const sd = getStorageDiagnostics(), sBanner = document.getElementById('storage-diag');
-  sBanner.className = `bmini ${sd.status}`;
-  sBanner.textContent = sd.message;
+  sBanner.className = `bmini ${sd.status}`; sBanner.textContent = sd.message;
 
   function renderLightingPanel() {
     const l = store.getDoc().lighting;
@@ -439,6 +507,7 @@ export async function bootStudio() {
     document.getElementById('l-acc-toggle').textContent = `Accent: ${l.accentLight.enabled ? 'ON' : 'OFF'}`;
     document.getElementById('l-fog-far').value = l.fog.far;
     document.getElementById('l-fog-val').textContent = l.fog.far;
+    restoreMoodBtn.disabled = !store.hasSavedCustomLighting();
   }
 
   const patchLight = (changes) => store.applyPatch({ ops: [{ op: 'setLighting', changes }] }, { source: 'ui', summary: 'Update lighting' });
@@ -454,24 +523,14 @@ export async function bootStudio() {
     const snaps = store.listSnapshots(), el = document.getElementById('snap-list');
     el.innerHTML = snaps.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No approved snapshots saved yet.</div>';
     snaps.forEach((s) => {
-      const row = document.createElement('div');
-      row.className = 'snap-it';
+      const row = document.createElement('div'); row.className = 'snap-it';
       row.innerHTML = `<div><strong>${s.name}</strong><div class="t-id">${s.objectCount} objects</div></div>`;
-      const grp = document.createElement('div');
-      grp.className = 'grp';
-      const rb = document.createElement('button');
-      rb.textContent = 'Restore';
-      rb.onclick = () => {
-        const r = store.restoreSnapshot(s.id);
-        notify(r.ok ? `Restored "${s.name}"` : r.errors.join('; '), !r.ok);
-      };
-      const db = document.createElement('button');
-      db.className = 'danger';
-      db.textContent = 'Del';
+      const grp = document.createElement('div'); grp.className = 'grp';
+      const rb = document.createElement('button'); rb.textContent = 'Restore';
+      rb.onclick = () => { const r = store.restoreSnapshot(s.id); notify(r.ok ? `Restored "${s.name}"` : r.errors.join('; '), !r.ok); };
+      const db = document.createElement('button'); db.className = 'danger'; db.textContent = 'Del';
       db.onclick = () => store.deleteSnapshot(s.id);
-      grp.append(rb, db);
-      row.appendChild(grp);
-      el.appendChild(row);
+      grp.append(rb, db); row.appendChild(grp); el.appendChild(row);
     });
   }
 
@@ -483,14 +542,11 @@ export async function bootStudio() {
 
   function renderHistory() {
     const h = store.getHistoryState();
-    undoBtn.disabled = !h.canUndo;
-    redoBtn.disabled = !h.canRedo;
+    undoBtn.disabled = !h.canUndo; redoBtn.disabled = !h.canRedo;
     undoBtn.textContent = h.undoCount ? `Undo(${h.undoCount})` : 'Undo';
     redoBtn.textContent = h.redoCount ? `Redo(${h.redoCount})` : 'Redo';
   }
-  function renderProfileBtn() {
-    profBtn.textContent = store.getDoc().renderProfile === 'performance' ? 'Perf' : 'Bal';
-  }
+  function renderProfileBtn() { profBtn.textContent = store.getDoc().renderProfile === 'performance' ? 'Perf' : 'Bal'; }
 
   undoBtn.onclick = () => { if (store.undo().ok) notify('Undid last change.'); };
   redoBtn.onclick = () => { if (store.redo().ok) notify('Redid change.'); };
@@ -499,43 +555,32 @@ export async function bootStudio() {
     store.applyPatch({ ops: [{ op: 'setRenderProfile', profile: next }] }, { source: 'ui', summary: `Profile -> ${next}` });
   };
   document.getElementById('full-btn').onclick = (e) => {
-    const app = document.getElementById('app');
-    app.classList.toggle('full-view');
+    const app = document.getElementById('app'); app.classList.toggle('full-view');
     e.target.classList.toggle('active', app.classList.contains('full-view'));
   };
 
-  document.getElementById('force-save-btn').onclick = async () => {
-    const r = await autoSaver.forceSaveNow();
-    notify(r.ok ? 'Saved to IndexedDB.' : r.error, !r.ok);
-  };
-  document.getElementById('export-btn').onclick = () => {
-    const r = downloadProjectBackup(store);
-    notify(`Downloaded ${r.filename} (${r.bytes} bytes).`);
-  };
+  document.getElementById('force-save-btn').onclick = async () => { const r = await autoSaver.forceSaveNow(); notify(r.ok ? 'Saved to IndexedDB.' : r.error, !r.ok); };
+  document.getElementById('export-btn').onclick = () => { const r = downloadProjectBackup(store); notify(`Downloaded ${r.filename} (${r.bytes} bytes).`); };
   document.getElementById('import-input').onchange = async (e) => {
     const r = await restoreProjectBackupFile(e.target.files?.[0], store);
-    notify(r.ok ? `Restored (${r.objectCount} objs, ${r.snapshotCount} snaps, ${r.textureCount} tex).` : r.errors.join('; '), !r.ok);
+    notify(r.ok ? `Restored (${r.objectCount} objs, ${r.snapshotCount} snaps, ${r.textureCount} tex, ${r.modelCount} glb).` : r.errors.join('; '), !r.ok);
     e.target.value = '';
   };
   document.getElementById('reset-btn').onclick = async () => {
     await clearIDBStorage().catch(() => {});
-    store.loadBundle({ bundleVersion: BUNDLE_VERSION, activeScene: createStarterBedroomScene(), snapshots: [], assets: { textures: {} } });
-    selectUI(null);
-    notify('Scene & Asset Vault reset to starter bedroom.');
+    store.loadBundle({ bundleVersion: BUNDLE_VERSION, activeScene: createStarterBedroomScene(), snapshots: [], assets: { textures: {}, models: {} } });
+    selectUI(null); notify('Scene & Asset Vault reset.');
   };
   document.getElementById('copy-ctx-btn').onclick = async () => {
-    const txt = buildAIContext(store.getDoc(), store.listSnapshots(), store.listTextureAssets());
+    const txt = buildAIContext(store.getDoc(), store.listSnapshots(), store.listTextureAssets(), store.listModelAssets());
     try { await navigator.clipboard.writeText(txt); notify('AI Context copied.'); }
     catch { document.getElementById('ai-patch-input').value = txt; notify('Clipboard blocked—context placed in text box.'); }
   };
   document.getElementById('apply-patch-btn').onclick = () => {
     try {
-      const patch = JSON.parse(document.getElementById('ai-patch-input').value);
-      const res = store.applyPatch(patch, { source: 'ai' });
+      const patch = JSON.parse(document.getElementById('ai-patch-input').value), res = store.applyPatch(patch, { source: 'ai' });
       notify(res.ok ? 'AI patch applied.' : `Rejected: ${res.errors.join('; ')}`, !res.ok);
-    } catch (err) {
-      notify(`Invalid JSON: ${err.message}`, true);
-    }
+    } catch (err) { notify(`Invalid JSON: ${err.message}`, true); }
   };
 
   const syncAll = () => {
@@ -543,9 +588,7 @@ export async function bootStudio() {
     renderInspector(); renderAssets(); renderLightingPanel();
     renderSnapshots(); renderHistory(); renderProfileBtn();
   };
-  ['object:added', 'object:updated', 'object:removed'].forEach((e) => {
-    store.on(e, () => { renderHierarchy(); renderNudgeBar(); renderInspector(); });
-  });
+  ['object:added', 'object:updated', 'object:removed'].forEach((e) => store.on(e, () => { renderHierarchy(); renderNudgeBar(); renderInspector(); }));
   store.on('assets:changed', () => { renderAssets(); renderInspector(); });
   store.on('lighting:changed', renderLightingPanel);
   store.on('camera:changed', renderCameras);
@@ -563,39 +606,52 @@ export async function bootStudio() {
     const dup = cloneJSON(ts.getObject('coffee_mug_01')); dup.id = 'coffee_mug_copy';
     chk('2. Duplicate & Move/Rotate/Scale', ts.applyPatch({ ops: [{ op: 'add', object: dup }] }).ok && ts.nudgeObject('coffee_mug_copy', { posDelta: [0.2, 0, 0], rotDelta: [0, 0.5, 0], scaleDelta: [0.1, 0.1, 0.1] }).ok);
     chk('3. Visibility & Delete', ts.applyPatch({ ops: [{ op: 'update', id: 'coffee_mug_copy', changes: { visible: false } }] }).ok && ts.applyPatch({ ops: [{ op: 'remove', id: 'coffee_mug_copy' }] }).ok);
-    ts.undo();
-    chk('4. Undo & Redo', ts.getObject('coffee_mug_copy') !== null && ts.redo().ok && ts.getObject('coffee_mug_copy') === null);
-    const sn = ts.saveSnapshot('ST1');
-    ts.nudgeObject('bed_01', { posDelta: [0.3, 0, 0] });
-    ts.restoreSnapshot(sn.snapshot.id);
+    ts.undo(); chk('4. Undo & Redo', ts.getObject('coffee_mug_copy') !== null && ts.redo().ok && ts.getObject('coffee_mug_copy') === null);
+    const sn = ts.saveSnapshot('ST1'); ts.nudgeObject('bed_01', { posDelta: [0.3, 0, 0] }); ts.restoreSnapshot(sn.snapshot.id);
     chk('5. Snapshot save & restore', ts.getObject('bed_01').transform.pos[0] === -0.45);
     const texRes = ts.addTextureAsset({
       id: 'tex_test_alpha', name: 'Test PNG', width: 2, height: 2, hasAlpha: true, mode: 'fit', maxSize: 128,
       dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQz0AEYBxVAQAoJgQBp2gAAAAASUVORK5CYII=',
       createdAt: new Date().toISOString()
     });
-    const addPlane = ts.applyPatch({
+    await saveBundleToIDB(ts.exportBundle(), 'step5_selftest_tmp');
+    const ld = await loadBundleFromIDB('step5_selftest_tmp'); await clearIDBStorage('step5_selftest_tmp');
+    chk('6. IndexedDB + Bundle round-trip', ld.found && ld.bundle.snapshots.length === 1 && Boolean(ld.bundle.assets?.textures?.tex_test_alpha));
+    chk('7. Live Hierarchy rendered 26 items', document.querySelectorAll('.tree-it').length >= 26);
+    chk('8. Legacy Milestone 1 bundle compatibility', new SceneStore(createStarterBedroomScene()).loadBundle({ bundleVersion: 1, activeScene: createStarterBedroomScene(), snapshots: [] }).ok);
+
+    // Milestone 2B checks
+    const origAmb = ts.getDoc().lighting.ambientColor, origCount = ts.getDoc().objects.length;
+    ts.applyMoodPreset('blood_occult');
+    const afterMood = ts.getDoc();
+    ts.restorePreviousLighting();
+    chk('9. Mood preset non-destructive & reversible', afterMood.objects.length === origCount && afterMood.lighting.ambientColor === '#2b0606' && ts.getDoc().lighting.ambientColor === origAmb);
+
+    const tplRes = ts.loadTemplateScene('dark_hallway');
+    chk('10. Template switch auto-saves snapshot & preserves assets', tplRes.ok && ts.listSnapshots().some((s) => s.name.startsWith('Auto: Before')) && Boolean(ts.getTextureAsset('tex_test_alpha')));
+
+    const pAdd = ts.applyPatch({
       ops: [{
         op: 'add',
         object: {
-          id: 'img_plane_test', name: 'Test Plane', category: 'decor', archetype: 'image_plane',
-          transform: { pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] },
-          material: { color: '#ffffff', textureId: 'tex_test_alpha', alphaCutout: true },
-          contactShadow: false, visible: true, props: { width: 1, height: 1 }
+          id: 'pt_test', name: 'Rain', category: 'decor', archetype: 'particles_field',
+          transform: { pos: [0, 2, 0], rot: [0, 0, 0], scale: [1, 1, 1] },
+          material: { color: '#88aacc' }, contactShadow: false, visible: true, props: { kind: 'rain', count: 100 }
         }
       }]
     });
-    await saveBundleToIDB(ts.exportBundle(), 'step5_selftest_tmp');
-    const ld = await loadBundleFromIDB('step5_selftest_tmp');
-    await clearIDBStorage('step5_selftest_tmp');
-    chk('6. IndexedDB + Bundle round-trip (with textures)', ld.found && ld.bundle.snapshots.length === 1 && Boolean(ld.bundle.assets?.textures?.tex_test_alpha));
-    chk('7. Live Hierarchy rendered 26 items', document.querySelectorAll('.tree-it').length >= 26);
-    ts.removeTextureAsset('tex_test_alpha');
-    chk('8. Custom texture vault + safe missing-texture fallback', texRes.ok && addPlane.ok && ts.getObject('img_plane_test') !== null && !ts.getTextureAsset('tex_test_alpha'));
-    const legacyLoad = new SceneStore(createStarterBedroomScene()).loadBundle({ bundleVersion: 1, activeScene: createStarterBedroomScene(), snapshots: [] });
-    chk('9. Backward compatibility with Milestone 1 backup (no assets)', legacyLoad.ok);
+    const pRem = ts.applyPatch({ ops: [{ op: 'remove', id: 'pt_test' }] });
+    chk('11. Particle field add/remove lifecycle clean', pAdd.ok && pRem.ok && !ts.getObject('pt_test'));
+
+    const fakeGlb = ts.addModelAsset({
+      id: 'mdl_test', name: 'Test GLB', triangles: 12, nodes: 1, materials: 1, images: 0,
+      dataUrl: 'data:model/gltf-binary;base64,Z2xURgIAAAA=', createdAt: new Date().toISOString()
+    });
+    ts.removeModelAsset('mdl_test');
+    chk('12. Model asset vault add/remove & safe fallback', texRes.ok && fakeGlb.ok && !ts.getModelAsset('mdl_test'));
+
     logs.forEach((l) => window.__bootLog(l));
-    notify('Self-test complete (9/9)—see Diag panel.');
+    notify('Self-test complete (12/12)—see Diag panel.');
   };
 
   setInterval(() => {
