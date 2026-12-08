@@ -1,14 +1,8 @@
 // src/store.js
 import {
-  BUNDLE_VERSION,
-  MAX_CUSTOM_TEXTURES,
-  MAX_CUSTOM_MODELS,
-  validateSceneDocument,
-  validatePatch,
-  validateTextureAsset,
-  validateModelAsset,
-  validateAssetsBlock,
-  validateProjectBundle
+  BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS,
+  validateSceneDocument, validatePatch, validateTextureAsset,
+  validateModelAsset, validateAssetsBlock, validateProjectBundle
 } from './schema.js';
 import { createTemplateScene, getMoodLighting, MOOD_PRESETS } from './templates.js';
 
@@ -34,23 +28,17 @@ function diffFlat(b, a, pre = '') {
 }
 
 export function buildModificationReport(beforeDoc, afterDoc, { source = 'ai', summary = '' } = {}) {
-  const bMap = new Map(beforeDoc.objects.map((o) => [o.id, o]));
-  const aMap = new Map(afterDoc.objects.map((o) => [o.id, o]));
+  const bMap = new Map(beforeDoc.objects.map((o) => [o.id, o])), aMap = new Map(afterDoc.objects.map((o) => [o.id, o]));
   const added = [], modified = [], removed = [], untouchedIds = [];
-
   for (const [id, n] of aMap.entries()) {
     if (!bMap.has(id)) added.push({ id, name: n.name, archetype: n.archetype });
-    else {
-      const cf = diffFlat(bMap.get(id), n);
-      cf.length ? modified.push({ id, name: n.name, changedFields: cf }) : untouchedIds.push(id);
-    }
+    else { const cf = diffFlat(bMap.get(id), n); cf.length ? modified.push({ id, name: n.name, changedFields: cf }) : untouchedIds.push(id); }
   }
   for (const [id, p] of bMap.entries()) if (!aMap.has(id)) removed.push({ id, name: p.name, archetype: p.archetype });
-
   const lightingChanges = diffFlat(beforeDoc.lighting, afterDoc.lighting, 'lighting');
   const cameraChanges = diffFlat(beforeDoc.cameras, afterDoc.cameras, 'cameras');
-  const renderProfileChanged = beforeDoc.renderProfile !== afterDoc.renderProfile
-    ? { before: beforeDoc.renderProfile, after: afterDoc.renderProfile } : null;
+  const renderProfileChanged = beforeDoc.renderProfile !== afterDoc.renderProfile ? { before: beforeDoc.renderProfile, after: afterDoc.renderProfile } : null;
+  const aspectChanged = beforeDoc.meta.aspect !== afterDoc.meta.aspect ? { before: beforeDoc.meta.aspect, after: afterDoc.meta.aspect } : null;
 
   const lines = [`SOURCE: ${source.toUpperCase()}${summary ? ` — ${summary}` : ''}`];
   if (added.length) lines.push(`+ ADDED (${added.length}): ${added.map((a) => `${a.id} [${a.archetype}]`).join(', ')}`);
@@ -62,11 +50,12 @@ export function buildModificationReport(beforeDoc, afterDoc, { source = 'ai', su
   if (lightingChanges.length) lines.push(`* LIGHTING: ${lightingChanges.map((c) => `${c.path}: ${JSON.stringify(c.after)}`).join(', ')}`);
   if (cameraChanges.length) lines.push(`* CAMERAS: ${cameraChanges.map((c) => `${c.path}: ${JSON.stringify(c.after)}`).join(', ')}`);
   if (renderProfileChanged) lines.push(`* PROFILE: ${renderProfileChanged.before} -> ${renderProfileChanged.after}`);
+  if (aspectChanged) lines.push(`* ASPECT: ${aspectChanged.before} -> ${aspectChanged.after}`);
   lines.push(`= UNTOUCHED (${untouchedIds.length}): ${untouchedIds.join(', ') || 'none'}`);
 
   return {
     timestamp: new Date().toISOString(), source, summary, added, modified, removed,
-    lightingChanges, cameraChanges, renderProfileChanged, untouchedIds,
+    lightingChanges, cameraChanges, renderProfileChanged, aspectChanged, untouchedIds,
     untouchedCount: untouchedIds.length, humanReadable: lines.join('\n')
   };
 }
@@ -75,23 +64,15 @@ export class SceneStore {
   constructor(doc, { maxHistory = 40, initialAssets = null } = {}) {
     const c = validateSceneDocument(doc);
     if (!c.valid) throw new Error(c.errors.join('; '));
-    this._doc = cloneJSON(doc);
-    this._maxHistory = maxHistory;
-    this._undo = [];
-    this._redo = [];
-    this._snaps = [];
+    this._doc = cloneJSON(doc); this._maxHistory = maxHistory;
+    this._undo = []; this._redo = []; this._snaps = [];
     this._assets = { textures: {}, models: {} };
     if (initialAssets) {
       const ac = validateAssetsBlock(initialAssets);
       if (!ac.valid) throw new Error(ac.errors.join('; '));
-      this._assets = {
-        textures: cloneJSON(initialAssets.textures || {}),
-        models: cloneJSON(initialAssets.models || {})
-      };
+      this._assets = { textures: cloneJSON(initialAssets.textures || {}), models: cloneJSON(initialAssets.models || {}) };
     }
-    this._savedCustomLighting = null; // Safeguard 2: reversible mood presets
-    this._ls = new Map();
-    this._lastReport = null;
+    this._savedCustomLighting = null; this._ls = new Map(); this._lastReport = null;
   }
 
   getDoc() { return cloneJSON(this._doc); }
@@ -109,6 +90,7 @@ export class SceneStore {
     if (rep.lightingChanges.length) this._emit('lighting:changed', { lighting: cloneJSON(a.lighting) });
     if (rep.cameraChanges.length) this._emit('camera:changed', { cameras: cloneJSON(a.cameras) });
     if (rep.renderProfileChanged) this._emit('profile:changed', { renderProfile: a.renderProfile });
+    if (rep.aspectChanged) this._emit('aspect:changed', { aspect: a.meta.aspect });
     this._emit('history:changed', this.getHistoryState());
     this._emit('report:created', { report: cloneJSON(rep) });
   }
@@ -118,7 +100,6 @@ export class SceneStore {
     if (!pre.valid) return { ok: false, errors: pre.errors };
     const before = cloneJSON(this._doc), next = cloneJSON(this._doc);
     let touchedLighting = false;
-
     for (const op of patch.ops) {
       if (op.op === 'add') next.objects.push(cloneJSON(op.object));
       else if (op.op === 'update') { const i = next.objects.findIndex((o) => o.id === op.id); next.objects[i] = deepMerge(next.objects[i], op.changes); }
@@ -126,66 +107,43 @@ export class SceneStore {
       else if (op.op === 'setLighting') { next.lighting = deepMerge(next.lighting, op.changes); touchedLighting = true; }
       else if (op.op === 'setCamera') { if (op.camera) next.cameras.presets[op.cameraId] = cloneJSON(op.camera); if (op.setActive || !op.camera) next.cameras.activeId = op.cameraId; }
       else if (op.op === 'setRenderProfile') next.renderProfile = op.profile;
+      else if (op.op === 'setAspect') next.meta.aspect = op.aspect;
     }
-
     next.meta.updatedAt = new Date().toISOString();
     const post = validateSceneDocument(next);
     if (!post.valid) return { ok: false, errors: post.errors };
-
-    if (touchedLighting && !_isMoodAction) {
-      this._savedCustomLighting = null; // Manual edit becomes the new custom lighting baseline
-    }
-
+    if (touchedLighting && !_isMoodAction) this._savedCustomLighting = null;
     const report = buildModificationReport(before, next, { source, summary: summary || patch.summary || '' });
-    this._undo.push(before);
-    if (this._undo.length > this._maxHistory) this._undo.shift();
-    this._redo = [];
-    this._doc = next;
-    this._lastReport = report;
+    this._undo.push(before); if (this._undo.length > this._maxHistory) this._undo.shift();
+    this._redo = []; this._doc = next; this._lastReport = report;
     this._emitDiff(before, next, report);
     return { ok: true, report, doc: this.getDoc() };
   }
 
-  // Safeguard 2: Reversible non-destructive Mood Preset application
   applyMoodPreset(moodId) {
     const lighting = getMoodLighting(moodId);
     if (!lighting) return { ok: false, errors: [`Unknown mood "${moodId}".`] };
-    if (this._savedCustomLighting === null) {
-      this._savedCustomLighting = cloneJSON(this._doc.lighting);
-    }
+    if (this._savedCustomLighting === null) this._savedCustomLighting = cloneJSON(this._doc.lighting);
     const label = MOOD_PRESETS[moodId]?.label || moodId;
-    return this.applyPatch(
-      { ops: [{ op: 'setLighting', changes: lighting }] },
-      { source: 'ui', summary: `Mood preset: ${label}`, _isMoodAction: true }
-    );
+    return this.applyPatch({ ops: [{ op: 'setLighting', changes: lighting }] }, { source: 'ui', summary: `Mood preset: ${label}`, _isMoodAction: true });
   }
 
   restorePreviousLighting() {
     if (this._savedCustomLighting === null) return { ok: false, errors: ['No previous custom lighting saved.'] };
-    const prev = cloneJSON(this._savedCustomLighting);
-    this._savedCustomLighting = null;
-    return this.applyPatch(
-      { ops: [{ op: 'setLighting', changes: prev }] },
-      { source: 'ui', summary: 'Restored previous custom lighting', _isMoodAction: true }
-    );
+    const prev = cloneJSON(this._savedCustomLighting); this._savedCustomLighting = null;
+    return this.applyPatch({ ops: [{ op: 'setLighting', changes: prev }] }, { source: 'ui', summary: 'Restored previous custom lighting', _isMoodAction: true });
   }
 
-  // Safeguard 1: Independent Templates + mandatory auto-snapshot before replacing active scene
   loadTemplateScene(templateId) {
     const nextDoc = createTemplateScene(templateId);
     if (!nextDoc) return { ok: false, errors: [`Template "${templateId}" not found.`] };
     const check = validateSceneDocument(nextDoc);
     if (!check.valid) return { ok: false, errors: check.errors };
-
     this.saveSnapshot(`Auto: Before ${nextDoc.meta.name}`, 'Automatic backup before template switch');
     const before = cloneJSON(this._doc);
-    this._undo.push(before);
-    if (this._undo.length > this._maxHistory) this._undo.shift();
-    this._redo = [];
-    this._savedCustomLighting = null;
-    this._doc = nextDoc;
-
-    const report = buildModificationReport(before, nextDoc, { source: 'template', summary: `Loaded template "${nextDoc.meta.name}"` });
+    this._undo.push(before); if (this._undo.length > this._maxHistory) this._undo.shift();
+    this._redo = []; this._savedCustomLighting = null; this._doc = nextDoc;
+    const report = buildModificationReport(before, nextDoc, { source: 'template', summary: `Loaded "${nextDoc.meta.name}"` });
     this._lastReport = report;
     this._emit('scene:loaded', { doc: this.getDoc() });
     this._emit('history:changed', this.getHistoryState());
@@ -208,12 +166,10 @@ export class SceneStore {
     const before = cloneJSON(this._doc), prev = this._undo.pop();
     this._redo.push(before); this._doc = prev;
     if (before.objects.length !== prev.objects.length || before.meta.id !== prev.meta.id) {
-      this._emit('scene:loaded', { doc: this.getDoc() });
-      this._emit('history:changed', this.getHistoryState());
+      this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('history:changed', this.getHistoryState());
     } else {
       const report = buildModificationReport(before, prev, { source: 'undo', summary: 'Undo' });
-      this._lastReport = report;
-      this._emitDiff(before, prev, report);
+      this._lastReport = report; this._emitDiff(before, prev, report);
     }
     return { ok: true };
   }
@@ -223,12 +179,10 @@ export class SceneStore {
     const before = cloneJSON(this._doc), next = this._redo.pop();
     this._undo.push(before); this._doc = next;
     if (before.objects.length !== next.objects.length || before.meta.id !== next.meta.id) {
-      this._emit('scene:loaded', { doc: this.getDoc() });
-      this._emit('history:changed', this.getHistoryState());
+      this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('history:changed', this.getHistoryState());
     } else {
       const report = buildModificationReport(before, next, { source: 'redo', summary: 'Redo' });
-      this._lastReport = report;
-      this._emitDiff(before, next, report);
+      this._lastReport = report; this._emitDiff(before, next, report);
     }
     return { ok: true };
   }
@@ -237,8 +191,7 @@ export class SceneStore {
     const clean = String(name || '').trim();
     if (!clean) return { ok: false, errors: ['Name required.'] };
     const snap = { id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: clean, note, createdAt: new Date().toISOString(), scene: cloneJSON(this._doc) };
-    this._snaps.unshift(snap);
-    this._emit('snapshots:changed', this.listSnapshots());
+    this._snaps.unshift(snap); this._emit('snapshots:changed', this.listSnapshots());
     return { ok: true, snapshot: cloneJSON(snap) };
   }
 
@@ -248,50 +201,29 @@ export class SceneStore {
     const snap = this._snaps.find((s) => s.id === id);
     if (!snap) return { ok: false, errors: ['Snapshot not found.'] };
     const before = cloneJSON(this._doc), restored = cloneJSON(snap.scene);
-    const c = validateSceneDocument(restored);
-    if (!c.valid) return { ok: false, errors: c.errors };
+    const c = validateSceneDocument(restored); if (!c.valid) return { ok: false, errors: c.errors };
     this._undo.push(before); this._redo = []; this._doc = restored; this._savedCustomLighting = null;
     const report = buildModificationReport(before, restored, { source: 'snapshot', summary: `Restored "${snap.name}"` });
     this._lastReport = report;
-    this._emit('scene:loaded', { doc: this.getDoc() });
-    this._emit('history:changed', this.getHistoryState());
-    this._emit('report:created', { report: cloneJSON(report) });
+    this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('history:changed', this.getHistoryState()); this._emit('report:created', { report: cloneJSON(report) });
     return { ok: true, report };
   }
 
   deleteSnapshot(id) {
-    const len = this._snaps.length;
-    this._snaps = this._snaps.filter((s) => s.id !== id);
+    const len = this._snaps.length; this._snaps = this._snaps.filter((s) => s.id !== id);
     if (this._snaps.length === len) return { ok: false };
-    this._emit('snapshots:changed', this.listSnapshots());
-    return { ok: true };
+    this._emit('snapshots:changed', this.listSnapshots()); return { ok: true };
   }
 
-  // --- ASSET VAULT (Textures + GLB Models) ---
-  getAssets() {
-    return { textures: cloneJSON(this._assets.textures), models: cloneJSON(this._assets.models) };
-  }
+  getAssets() { return { textures: cloneJSON(this._assets.textures), models: cloneJSON(this._assets.models) }; }
   getTextureAsset(id) { const t = this._assets.textures[id]; return t ? cloneJSON(t) : null; }
   getModelAsset(id) { const m = this._assets.models[id]; return m ? cloneJSON(m) : null; }
-
-  listTextureAssets() {
-    return Object.values(this._assets.textures).map((t) => ({
-      ...t, bytesApprox: Math.round((t.dataUrl.length * 3) / 4)
-    }));
-  }
-
-  listModelAssets() {
-    return Object.values(this._assets.models).map((m) => ({
-      ...m, bytesApprox: Math.round((m.dataUrl.length * 3) / 4)
-    }));
-  }
+  listTextureAssets() { return Object.values(this._assets.textures).map((t) => ({ ...t, bytesApprox: Math.round((t.dataUrl.length * 3) / 4) })); }
+  listModelAssets() { return Object.values(this._assets.models).map((m) => ({ ...m, bytesApprox: Math.round((m.dataUrl.length * 3) / 4) })); }
 
   addTextureAsset(asset) {
-    const errs = validateTextureAsset(asset, 'texture');
-    if (errs.length) return { ok: false, errors: errs };
-    if (!this._assets.textures[asset.id] && Object.keys(this._assets.textures).length >= MAX_CUSTOM_TEXTURES) {
-      return { ok: false, errors: [`Max custom texture limit (${MAX_CUSTOM_TEXTURES}) reached.`] };
-    }
+    const errs = validateTextureAsset(asset, 'texture'); if (errs.length) return { ok: false, errors: errs };
+    if (!this._assets.textures[asset.id] && Object.keys(this._assets.textures).length >= MAX_CUSTOM_TEXTURES) return { ok: false, errors: [`Max texture limit (${MAX_CUSTOM_TEXTURES}) reached.`] };
     this._assets.textures[asset.id] = cloneJSON(asset);
     this._emit('assets:changed', { ...this.getAssets(), addedId: asset.id });
     return { ok: true, asset: cloneJSON(asset) };
@@ -305,11 +237,8 @@ export class SceneStore {
   }
 
   addModelAsset(asset) {
-    const errs = validateModelAsset(asset, 'model');
-    if (errs.length) return { ok: false, errors: errs };
-    if (!this._assets.models[asset.id] && Object.keys(this._assets.models).length >= MAX_CUSTOM_MODELS) {
-      return { ok: false, errors: [`Max custom model limit (${MAX_CUSTOM_MODELS}) reached.`] };
-    }
+    const errs = validateModelAsset(asset, 'model'); if (errs.length) return { ok: false, errors: errs };
+    if (!this._assets.models[asset.id] && Object.keys(this._assets.models).length >= MAX_CUSTOM_MODELS) return { ok: false, errors: [`Max model limit (${MAX_CUSTOM_MODELS}) reached.`] };
     this._assets.models[asset.id] = cloneJSON(asset);
     this._emit('assets:changed', { ...this.getAssets(), addedModelId: asset.id });
     return { ok: true, asset: cloneJSON(asset) };
@@ -322,30 +251,15 @@ export class SceneStore {
     return { ok: true };
   }
 
-  exportBundle() {
-    return {
-      bundleVersion: BUNDLE_VERSION,
-      exportedAt: new Date().toISOString(),
-      activeScene: cloneJSON(this._doc),
-      snapshots: cloneJSON(this._snaps),
-      assets: cloneJSON(this._assets)
-    };
-  }
+  exportBundle() { return { bundleVersion: BUNDLE_VERSION, exportedAt: new Date().toISOString(), activeScene: cloneJSON(this._doc), snapshots: cloneJSON(this._snaps), assets: cloneJSON(this._assets) }; }
 
   loadBundle(b) {
-    const c = validateProjectBundle(b);
-    if (!c.valid) return { ok: false, errors: c.errors };
-    this._doc = cloneJSON(b.activeScene);
-    this._snaps = cloneJSON(b.snapshots);
-    this._assets = {
-      textures: cloneJSON(b.assets?.textures || {}),
-      models: cloneJSON(b.assets?.models || {})
-    };
+    const c = validateProjectBundle(b); if (!c.valid) return { ok: false, errors: c.errors };
+    this._doc = cloneJSON(b.activeScene); this._snaps = cloneJSON(b.snapshots);
+    this._assets = { textures: cloneJSON(b.assets?.textures || {}), models: cloneJSON(b.assets?.models || {}) };
     this._undo = []; this._redo = []; this._lastReport = null; this._savedCustomLighting = null;
-    this._emit('assets:changed', this.getAssets());
-    this._emit('scene:loaded', { doc: this.getDoc() });
-    this._emit('snapshots:changed', this.listSnapshots());
-    this._emit('history:changed', this.getHistoryState());
+    this._emit('assets:changed', this.getAssets()); this._emit('scene:loaded', { doc: this.getDoc() });
+    this._emit('snapshots:changed', this.listSnapshots()); this._emit('history:changed', this.getHistoryState());
     return { ok: true };
   }
 }

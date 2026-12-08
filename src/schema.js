@@ -2,7 +2,7 @@
 export const SCHEMA_VERSION = 1;
 export const BUNDLE_VERSION = 1;
 export const ALLOWED_PROFILES = ['performance', 'balanced'];
-export const ALLOWED_ASPECTS = ['4:3', '9:16'];
+export const ALLOWED_ASPECTS = ['4:3', '9:16', '16:9', '1:1'];
 export const ALLOWED_CATEGORIES = ['architecture', 'furniture', 'electronics', 'decor', 'clutter', 'lighting_prop'];
 export const ALLOWED_ARCHETYPES = [
   'room_shell', 'door', 'window_blinds', 'wardrobe', 'bed', 'nightstand', 'desk', 'desk_chair',
@@ -10,20 +10,20 @@ export const ALLOWED_ARCHETYPES = [
   'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers', 'image_plane',
   'terrain_ground', 'structure_block', 'street_lamp', 'well_prop', 'entity_figure', 'particles_field', 'glb_model'
 ];
-export const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile'];
+export const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile', 'setAspect'];
 export const ALLOWED_TEXTURE_SIZES = [64, 128, 256];
 export const ALLOWED_TEXTURE_MODES = ['tile', 'fit'];
 export const MAX_CUSTOM_TEXTURES = 24;
 export const MAX_CUSTOM_MODELS = 8;
 
 export const GLB_LIMITS = {
-  maxFileBytes: 3 * 1024 * 1024, // 3 MB file cap
+  maxFileBytes: 3 * 1024 * 1024,
   maxTriangles: 25000,
   maxNodes: 150,
   maxMaterials: 16,
   maxImages: 8,
   maxImageDim: 1024,
-  maxDataUrlChars: 4200000 // ~3.1 MB base64 ceiling
+  maxDataUrlChars: 4200000
 };
 
 export const ID_REGEX = /^[a-zA-Z0-9_-]{2,48}$/;
@@ -151,6 +151,7 @@ export function validatePatch(patch, doc) {
       if (!ID_REGEX.test(op.cameraId || '')) e.push(`${p}.cameraId invalid.`);
       if (op.camera !== undefined) e.push(...validateCameraPreset(op.camera, `${p}.camera`));
     } else if (op.op === 'setRenderProfile' && !ALLOWED_PROFILES.includes(op.profile)) e.push(`${p}.profile invalid.`);
+    else if (op.op === 'setAspect' && !ALLOWED_ASPECTS.includes(op.aspect)) e.push(`${p}.aspect invalid.`);
   });
   return { valid: e.length === 0, errors: e };
 }
