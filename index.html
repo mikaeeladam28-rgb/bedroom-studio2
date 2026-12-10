@@ -22,11 +22,11 @@
     #diag-panel.hidden { display:none; }
     #workspace { flex:1; min-height:0; display:flex; flex-direction:column; }
     #stage-col { display:flex; flex-direction:column; flex:0 0 auto; background:#040609; border-bottom:1px solid var(--bd); }
-    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; }
+    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; min-width:0; overflow:hidden; }
     #app.full-view #stage-col { flex:1; border-bottom:none; }
     #app.full-view #stage-wrap { height:100%; }
     #app.full-view #studio-dock { display:none; }
-    #viewport { height:100%; max-width:100%; aspect-ratio:4/3; background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; }
+    #viewport { width:240px; height:180px; max-width:100%; max-height:100%; background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; }
     #cam-bar, #tool-bar, #nudge-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--p1); border-top:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
     #nudge-bar { background:#131a27; flex-wrap:wrap; }
     #nudge-bar.hidden { display:none; }
@@ -40,7 +40,6 @@
       #workspace { flex-direction:row; }
       #stage-col { flex:1.35; min-width:0; border-bottom:none; border-right:1px solid var(--bd); }
       #stage-wrap { flex:1; height:auto; min-height:0; }
-      #viewport { width:100%; height:auto; max-height:100%; }
       #studio-dock { flex:1; min-width:290px; max-width:430px; }
     }
     button, .file-lbl { background:#1d2636; color:var(--tx); border:1px solid #324057; border-radius:6px; padding:7px 10px; font-size:12px; min-height:34px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px; white-space:nowrap; flex-shrink:0; }
@@ -49,6 +48,7 @@
     button.good { background:#238636; border-color:#2ea043; }
     button.danger { background:#6e2024; border-color:#f85149; }
     button:disabled { opacity:0.4; pointer-events:none; }
+    select.compact { width:auto; min-height:32px; padding:4px 8px; font-size:12px; flex-shrink:0; }
     .card { background:var(--p2); border:1px solid var(--bd); border-radius:8px; padding:10px; margin-bottom:10px; }
     .ctitle { font-size:11px; text-transform:uppercase; letter-spacing:0.7px; color:var(--mu); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
     .row { display:flex; gap:6px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
@@ -97,7 +97,7 @@
     <div id="diag-panel">
       <div id="diag-log"></div>
       <div class="row" style="margin-top:6px;margin-bottom:0">
-        <button id="selftest-btn" class="primary" style="display:none">Run 2B Self-Test (12)</button>
+        <button id="selftest-btn" class="primary" style="display:none">Run 2B+Aspect Self-Test (13)</button>
       </div>
     </div>
 
@@ -105,6 +105,12 @@
       <section id="stage-col">
         <div id="stage-wrap"><div id="viewport"></div></div>
         <div id="cam-bar">
+          <select id="aspect-sel" class="compact" title="Output Aspect Ratio">
+            <option value="9:16">9:16 Shorts</option>
+            <option value="16:9">16:9 Wide</option>
+            <option value="1:1">1:1 Square</option>
+            <option value="4:3">4:3 Retro</option>
+          </select>
           <span style="font-size:10px;color:#8b9bb4">CAM:</span>
           <div id="cam-buttons" class="grp"></div>
           <button id="save-cam-btn">+ Save View</button>
@@ -189,7 +195,6 @@
 
         <section id="tab-scene" class="tab-pane">
           <div id="storage-diag" class="bmini"></div>
-
           <div class="card">
             <div class="ctitle"><span>Starter Templates (Auto-Snapshots First)</span></div>
             <div class="row" style="margin-bottom:0">
@@ -197,7 +202,6 @@
               <button id="load-tpl-btn" class="primary">Load</button>
             </div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Mood Presets (Reversible)</span></div>
             <div class="row" style="margin-bottom:6px">
@@ -206,7 +210,6 @@
             </div>
             <button id="restore-mood-btn" disabled style="width:100%">Restore Previous Custom Lighting</button>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Lighting &amp; Atmosphere</span></div>
             <div class="grid3">
@@ -223,7 +226,6 @@
               <div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div>
             </div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Named Approved Snapshots</span></div>
             <div class="row">
@@ -232,7 +234,6 @@
             </div>
             <div id="snap-list"></div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Project Backup &amp; Storage</span></div>
             <div class="row">
@@ -242,7 +243,6 @@
               <button id="reset-btn" class="danger">Reset</button>
             </div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>AI Context &amp; Patch Runner</span><button id="copy-ctx-btn">Copy Context</button></div>
             <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON...'></textarea>
@@ -283,7 +283,10 @@
       };
 
       document.getElementById('toggle-diag').onclick = () => diagEl.classList.toggle('hidden');
-      window.addEventListener('error', (e) => window.__bootFail('Runtime/Load Error', (e.message || 'Resource failed') + ' | ' + (e.filename || e.target?.src || 'module')), true);
+      window.addEventListener('error', (e) => {
+        if (e.message && e.message.includes('ResizeObserver loop')) return;
+        window.__bootFail('Runtime/Load Error', (e.message || 'Resource failed') + ' | ' + (e.filename || e.target?.src || 'module'));
+      }, true);
       window.addEventListener('unhandledrejection', (e) => window.__bootFail('Async Rejection', e.reason?.message || String(e.reason || 'Unknown')));
 
       window.__bootLog('Origin: ' + location.origin + ' | Protocol: ' + location.protocol + ' | Online: ' + navigator.onLine);
