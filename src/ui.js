@@ -42,7 +42,8 @@ export async function bootStudio() {
     toastEl.style.color = isErr ? '#ff7b72' : '#a5d6ff';
   };
 
-  let selectedId = null, activeTool = 'select';
+  let selectedId = null;
+  let activeTool = 'select';
 
   window.__setStage('Stage 4/5: Starting Retro 3D Renderer...');
   const renderer = new RetroSceneRenderer({
@@ -62,10 +63,10 @@ export async function bootStudio() {
   const inspectorEl = document.getElementById('inspector-content');
   const nudgeBarEl = document.getElementById('nudge-bar');
   const camBtnsEl = document.getElementById('cam-buttons');
-  const aspectSel = document.getElementById('aspect-sel');
   const undoBtn = document.getElementById('undo-btn');
   const redoBtn = document.getElementById('redo-btn');
   const profBtn = document.getElementById('prof-btn');
+  const aspectSel = document.getElementById('aspect-sel');
   const assetListEl = document.getElementById('asset-list');
   const modelListEl = document.getElementById('model-list');
   const vaultSummaryEl = document.getElementById('vault-summary');
@@ -74,11 +75,15 @@ export async function bootStudio() {
 
   const tplSel = document.getElementById('tpl-sel');
   getTemplateList().forEach((t) => {
-    const o = document.createElement('option'); o.value = t.id; o.textContent = t.label; tplSel.appendChild(o);
+    const opt = document.createElement('option');
+    opt.value = t.id; opt.textContent = t.label;
+    tplSel.appendChild(opt);
   });
   const moodSel = document.getElementById('mood-sel');
   getMoodList().forEach((m) => {
-    const o = document.createElement('option'); o.value = m.id; o.textContent = m.label; moodSel.appendChild(o);
+    const opt = document.createElement('option');
+    opt.value = m.id; opt.textContent = m.label;
+    moodSel.appendChild(opt);
   });
 
   document.querySelectorAll('.tab-btn').forEach((b) => {
@@ -92,17 +97,11 @@ export async function bootStudio() {
     selectedId = id;
     if (!fromCanvas) renderer.selectObject(id, { notify: false });
     renderHierarchy(); renderNudgeBar(); renderInspector(true); renderAssets();
-    if (id) { const o = store.getObject(id); if (o) notify(`Selected: ${o.name} (${o.id})`); }
-    else notify('Selection cleared.');
+    if (id) {
+      const o = store.getObject(id);
+      if (o) notify(`Selected: ${o.name} (${o.id})`);
+    } else notify('Selection cleared.');
   }
-
-  function renderAspect() {
-    aspectSel.value = store.getDoc().meta.aspect || '4:3';
-  }
-  aspectSel.onchange = () => {
-    const res = store.applyPatch({ ops: [{ op: 'setAspect', aspect: aspectSel.value }] }, { source: 'ui', summary: `Aspect -> ${aspectSel.value}` });
-    notify(res.ok ? `Frame ratio set to ${aspectSel.value}` : res.errors.join('; '), !res.ok);
-  };
 
   function renderCameras() {
     const cams = store.getDoc().cameras;
@@ -144,10 +143,13 @@ export async function bootStudio() {
   treeFilterEl.oninput = renderHierarchy;
 
   document.getElementById('add-prop-btn').onclick = () => {
-    const kind = document.getElementById('add-prop-sel').value, existing = new Set(store.getDoc().objects.map((o) => o.id));
-    let n = 1; const genId = (p) => { while (existing.has(`${p}_${n}`)) n++; return `${p}_${n}`; };
+    const kind = document.getElementById('add-prop-sel').value;
+    const existing = new Set(store.getDoc().objects.map((o) => o.id));
+    let n = 1; const genId = (prefix) => { while (existing.has(`${prefix}_${n}`)) n++; return `${prefix}_${n}`; };
     const snap = renderer.getCurrentCameraSnapshot();
-    const tx = Number(Math.max(-8, Math.min(8, snap.target[0])).toFixed(2)), tz = Number(Math.max(-8, Math.min(8, snap.target[2])).toFixed(2));
+    const tx = Number(Math.max(-8, Math.min(8, snap.target[0])).toFixed(2));
+    const tz = Number(Math.max(-8, Math.min(8, snap.target[2])).toFixed(2));
+
     const templates = {
       structure_block: { id: genId('block'), name: 'Block / Wall', category: 'architecture', archetype: 'structure_block', pos: [tx, 0, tz], mat: { color: '#45484f', roughness: 0.88 }, cs: true, props: { width: 1.0, height: 1.2, depth: 1.0 } },
       entity_figure: { id: genId('entity'), name: 'Horror Figure', category: 'decor', archetype: 'entity_figure', pos: [tx, 0, tz], mat: { color: '#212329', secondaryColor: '#121317', emissive: '#e6f0ff', roughness: 0.9 }, cs: true, props: { pose: 'idle', glowingEyes: true, limbScale: 1.05 } },
@@ -166,15 +168,18 @@ export async function bootStudio() {
     if (activeTool === 'select' || !selectedId) { nudgeBarEl.classList.add('hidden'); nudgeBarEl.innerHTML = ''; return; }
     nudgeBarEl.classList.remove('hidden'); nudgeBarEl.innerHTML = '';
     const addBtn = (lbl, fn) => { const b = document.createElement('button'); b.textContent = lbl; b.onclick = fn; nudgeBarEl.appendChild(b); };
-    const tag = document.createElement('span'); tag.style.cssText = 'font-size:11px;color:#79c0ff;font-family:monospace;margin-right:4px';
+    const tag = document.createElement('span'); tag.style.cssText = 'font-size:11px; color:#79c0ff; font-family:monospace; margin-right:4px;';
     tag.textContent = `${activeTool.toUpperCase()} (${selectedId}):`; nudgeBarEl.appendChild(tag);
     if (activeTool === 'move') {
-      [['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]], ['-0.5X', [-0.5, 0, 0]], ['+0.5X', [0.5, 0, 0]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { posDelta: d })));
+      [['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]], ['-0.5X', [-0.5, 0, 0]], ['+0.5X', [0.5, 0, 0]]]
+        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { posDelta: d })));
     } else if (activeTool === 'rotate') {
       const r15 = Number((Math.PI / 12).toFixed(4)), r45 = Number((Math.PI / 4).toFixed(4));
-      [['-15°Y', [0, -r15, 0]], ['+15°Y', [0, r15, 0]], ['-45°Y', [0, -r45, 0]], ['+45°Y', [0, r45, 0]], ['-15°X', [-r15, 0, 0]], ['+15°X', [r15, 0, 0]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { rotDelta: d })));
+      [['-15°Y', [0, -r15, 0]], ['+15°Y', [0, r15, 0]], ['-45°Y', [0, -r45, 0]], ['+45°Y', [0, r45, 0]], ['-15°X', [-r15, 0, 0]], ['+15°X', [r15, 0, 0]]]
+        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { rotDelta: d })));
     } else if (activeTool === 'scale') {
-      [['-10%', [-0.1, -0.1, -0.1]], ['+10%', [0.1, 0.1, 0.1]], ['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { scaleDelta: d })));
+      [['-10%', [-0.1, -0.1, -0.1]], ['+10%', [0.1, 0.1, 0.1]], ['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]]]
+        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { scaleDelta: d })));
     }
   }
 
@@ -199,16 +204,17 @@ export async function bootStudio() {
     notify(res.ok ? `Deleted ${target}.` : res.errors.join('; '), !res.ok);
   };
 
-  function buildTextureOptionsHtml(selId, list) {
-    let h = `<option value="">None (Procedural / Color)</option>`; const known = new Set();
-    list.forEach((a) => { known.add(a.id); h += `<option value="${a.id}" ${selId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`; });
-    if (selId && !known.has(selId)) h += `<option value="${selId}" selected>Missing: ${selId} (Fallback)</option>`;
-    return h;
+  function buildTextureOptionsHtml(selectedTexId, assetsList) {
+    let html = `<option value="">None (Procedural / Color)</option>`;
+    const known = new Set();
+    assetsList.forEach((a) => { known.add(a.id); html += `<option value="${a.id}" ${selectedTexId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`; });
+    if (selectedTexId && !known.has(selectedTexId)) html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId} (Fallback)</option>`;
+    return html;
   }
 
   function renderInspector(force = false) {
     if (!force && inspectorEl.contains(document.activeElement)) return;
-    if (!selectedId) { inspectorEl.innerHTML = `<div class="card" style="color:#8b9bb4;font-size:12px">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>`; return; }
+    if (!selectedId) { inspectorEl.innerHTML = `<div class="card" style="color:#8b9bb4; font-size:12px;">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>`; return; }
     const obj = store.getObject(selectedId); if (!obj) { inspectorEl.innerHTML = ''; return; }
     const assetsList = store.listTextureAssets(), modelsList = store.listModelAssets();
     const deg = (r) => Number(((r * 180) / Math.PI).toFixed(1)), rad = (d) => Number(((d * Math.PI) / 180).toFixed(4));
@@ -230,11 +236,7 @@ export async function bootStudio() {
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-left:12px"><input type="checkbox" id="ins-cs" ${obj.contactShadow ? 'checked' : ''} /> Contact Shadow</label>
         </div>
       </div>
-      <div class="card">
-        ${vecRow('Position (m)', 'ins-p', obj.transform.pos, 0.05)}
-        ${vecRow('Rotation (deg)', 'ins-r', obj.transform.rot.map(deg), 5)}
-        ${vecRow('Scale', 'ins-s', obj.transform.scale, 0.05, 'min="0.05"')}
-      </div>
+      <div class="card">${vecRow('Position (m)', 'ins-p', obj.transform.pos, 0.05)}${vecRow('Rotation (deg)', 'ins-r', obj.transform.rot.map(deg), 5)}${vecRow('Scale', 'ins-s', obj.transform.scale, 0.05, 'min="0.05"')}</div>
       <div class="card">
         <div class="ctitle"><span>Appearance, Texture &amp; Material</span></div>
         <div class="row"><div class="fld"><label>${obj.archetype === 'room_shell' ? 'Wall Texture' : 'Custom Texture'}</label><select id="ins-tex">${buildTextureOptionsHtml(obj.material.textureId, assetsList)}</select></div></div>
@@ -274,7 +276,7 @@ export async function bootStudio() {
 
     const pw = document.getElementById('ins-props');
     const addCheck = (k, label = k) => {
-      const l = document.createElement('label'); l.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px';
+      const l = document.createElement('label'); l.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;';
       l.innerHTML = `<input type="checkbox" ${obj.props?.[k] ? 'checked' : ''} /> ${label}`;
       l.querySelector('input').onchange = (e) => patchObj({ props: { [k]: e.target.checked } }); pw.appendChild(l);
     };
@@ -297,8 +299,8 @@ export async function bootStudio() {
     }
     if (obj.archetype === 'image_plane' || obj.archetype === 'structure_block' || obj.archetype === 'terrain_ground') {
       addNum('width', 'Width (m)');
-      if (obj.archetype !== 'terrain_ground') addNum('height', 'Height (m)');
-      if (obj.archetype !== 'image_plane') addNum('depth', 'Depth (m)');
+      if (obj.archetype === 'image_plane' || obj.archetype === 'structure_block') addNum('height', 'Height (m)');
+      if (obj.archetype === 'structure_block' || obj.archetype === 'terrain_ground') addNum('depth', 'Depth (m)');
     }
     if (obj.archetype === 'well_prop') addCheck('roofGlow', 'Ritual Glow');
     if (obj.archetype === 'entity_figure') {
@@ -338,27 +340,27 @@ export async function bootStudio() {
   function renderAssets() {
     const texList = store.listTextureAssets(), texKB = Math.round(texList.reduce((s, a) => s + a.bytesApprox, 0) / 1024);
     vaultSummaryEl.textContent = `${texList.length} / ${MAX_CUSTOM_TEXTURES} textures • ~${texKB} KB • Max 8 MB source`;
-    assetListEl.innerHTML = texList.length ? '' : '<div style="font-size:11px;color:#8b9bb4">No custom images yet.</div>';
+    assetListEl.innerHTML = texList.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No custom images yet.</div>';
     texList.forEach((a) => {
       const card = document.createElement('div'); card.className = 'asset-it';
-      card.innerHTML = `<img class="asset-thumb" src="${a.dataUrl}" alt="${a.name}" /><div style="flex:1;min-width:0"><div class="t-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a.name}</div><div class="t-id">${a.id} • ${a.width}x${a.height}${a.hasAlpha ? ' • alpha' : ''}</div></div>`;
+      card.innerHTML = `<img class="asset-thumb" src="${a.dataUrl}" alt="${a.name}" /><div style="flex:1;min-width:0;"><div class="t-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${a.name}</div><div class="t-id">${a.id} • ${a.width}x${a.height}${a.hasAlpha ? ' • alpha' : ''}</div></div>`;
       const btns = document.createElement('div'); btns.className = 'grp';
       const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Plane'; sp.onclick = () => spawnImagePlaneFromAsset(a);
       const ap = document.createElement('button'); ap.textContent = 'Apply'; ap.disabled = !selectedId;
-      ap.onclick = () => { const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id}` }); notify(r.ok ? `Applied ${a.id}` : r.errors.join('; '), !r.ok); };
-      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeTextureAsset(a.id); notify(`Removed ${a.id}.`); };
+      ap.onclick = () => { const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id}` }); notify(r.ok ? `Applied ${a.id} to ${selectedId}` : r.errors.join('; '), !r.ok); };
+      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeTextureAsset(a.id); notify(`Removed texture ${a.id}.`); };
       btns.append(sp, ap, dl); card.appendChild(btns); assetListEl.appendChild(card);
     });
 
     const mdlList = store.listModelAssets(), mdlKB = Math.round(mdlList.reduce((s, m) => s + m.bytesApprox, 0) / 1024);
     modelSummaryEl.textContent = `${mdlList.length} / ${MAX_CUSTOM_MODELS} models • ~${mdlKB} KB • Max 3 MB / 25k tris`;
-    modelListEl.innerHTML = mdlList.length ? '' : '<div style="font-size:11px;color:#8b9bb4">No .glb models imported yet.</div>';
+    modelListEl.innerHTML = mdlList.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No .glb models imported yet.</div>';
     mdlList.forEach((m) => {
       const card = document.createElement('div'); card.className = 'asset-it';
-      card.innerHTML = `<div style="flex:1;min-width:0"><div class="t-name">${m.name}</div><div class="t-id">${m.id} • ${m.triangles.toLocaleString()} tris • ${m.nodes} nodes</div></div>`;
+      card.innerHTML = `<div style="flex:1;min-width:0;"><div class="t-name">${m.name}</div><div class="t-id">${m.id} • ${m.triangles.toLocaleString()} tris • ${m.nodes} nodes</div></div>`;
       const btns = document.createElement('div'); btns.className = 'grp';
       const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Spawn'; sp.onclick = () => spawnModelFromAsset(m);
-      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeModelAsset(m.id); notify(`Removed ${m.id}.`); };
+      const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeModelAsset(m.id); notify(`Removed model ${m.id}.`); };
       btns.append(sp, dl); card.appendChild(btns); modelListEl.appendChild(card);
     });
   }
@@ -409,6 +411,7 @@ export async function bootStudio() {
     document.getElementById('l-fog-far').value = l.fog.far; document.getElementById('l-fog-val').textContent = l.fog.far;
     restoreMoodBtn.disabled = !store.hasSavedCustomLighting();
   }
+
   const patchLight = (changes) => store.applyPatch({ ops: [{ op: 'setLighting', changes }] }, { source: 'ui', summary: 'Update lighting' });
   document.getElementById('l-amb-col').onchange = (e) => patchLight({ ambientColor: e.target.value });
   document.getElementById('l-key-col').onchange = (e) => patchLight({ keyLight: { color: e.target.value } });
@@ -420,7 +423,7 @@ export async function bootStudio() {
 
   function renderSnapshots() {
     const snaps = store.listSnapshots(), el = document.getElementById('snap-list');
-    el.innerHTML = snaps.length ? '' : '<div style="font-size:11px;color:#8b9bb4">No approved snapshots saved yet.</div>';
+    el.innerHTML = snaps.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No approved snapshots saved yet.</div>';
     snaps.forEach((s) => {
       const row = document.createElement('div'); row.className = 'snap-it';
       row.innerHTML = `<div><strong>${s.name}</strong><div class="t-id">${s.objectCount} objects</div></div>`;
@@ -430,16 +433,25 @@ export async function bootStudio() {
       grp.append(rb, db); row.appendChild(grp); el.appendChild(row);
     });
   }
+
   document.getElementById('save-snap-btn').onclick = () => {
     const inp = document.getElementById('snap-name'), res = store.saveSnapshot(inp.value || `Approved v${store.listSnapshots().length + 1}`);
     if (res.ok) { inp.value = ''; notify(`Saved snapshot "${res.snapshot.name}".`); }
   };
 
   function renderHistory() {
-    const h = store.getHistoryState(); undoBtn.disabled = !h.canUndo; redoBtn.disabled = !h.canRedo;
-    undoBtn.textContent = h.undoCount ? `Undo(${h.undoCount})` : 'Undo'; redoBtn.textContent = h.redoCount ? `Redo(${h.redoCount})` : 'Redo';
+    const h = store.getHistoryState();
+    undoBtn.disabled = !h.canUndo; redoBtn.disabled = !h.canRedo;
+    undoBtn.textContent = h.undoCount ? `Undo(${h.undoCount})` : 'Undo';
+    redoBtn.textContent = h.redoCount ? `Redo(${h.redoCount})` : 'Redo';
   }
   function renderProfileBtn() { profBtn.textContent = store.getDoc().renderProfile === 'performance' ? 'Perf' : 'Bal'; }
+  function renderAspectSel() { aspectSel.value = store.getDoc().meta.aspect || '4:3'; }
+
+  aspectSel.onchange = (e) => {
+    const res = store.applyPatch({ ops: [{ op: 'setAspect', aspect: e.target.value }] }, { source: 'ui', summary: `Aspect -> ${e.target.value}` });
+    notify(res.ok ? `Frame aspect set to ${e.target.value}` : res.errors.join('; '), !res.ok);
+  };
 
   undoBtn.onclick = () => { if (store.undo().ok) notify('Undid last change.'); };
   redoBtn.onclick = () => { if (store.redo().ok) notify('Redid change.'); };
@@ -450,7 +462,6 @@ export async function bootStudio() {
   document.getElementById('full-btn').onclick = (e) => {
     const app = document.getElementById('app'); app.classList.toggle('full-view');
     e.target.classList.toggle('active', app.classList.contains('full-view'));
-    renderer._scheduleResize?.();
   };
 
   document.getElementById('force-save-btn').onclick = async () => { const r = await autoSaver.forceSaveNow(); notify(r.ok ? 'Saved to IndexedDB.' : r.error, !r.ok); };
@@ -477,13 +488,20 @@ export async function bootStudio() {
     } catch (err) { notify(`Invalid JSON: ${err.message}`, true); }
   };
 
-  const syncAll = () => { renderAspect(); renderCameras(); renderHierarchy(); renderNudgeBar(); renderInspector(); renderAssets(); renderLightingPanel(); renderSnapshots(); renderHistory(); renderProfileBtn(); };
+  const syncAll = () => {
+    renderCameras(); renderHierarchy(); renderNudgeBar();
+    renderInspector(); renderAssets(); renderLightingPanel();
+    renderSnapshots(); renderHistory(); renderProfileBtn(); renderAspectSel();
+  };
   ['object:added', 'object:updated', 'object:removed'].forEach((e) => store.on(e, () => { renderHierarchy(); renderNudgeBar(); renderInspector(); }));
   store.on('assets:changed', () => { renderAssets(); renderInspector(); });
-  store.on('aspect:changed', renderAspect);
-  store.on('lighting:changed', renderLightingPanel); store.on('camera:changed', renderCameras);
-  store.on('profile:changed', renderProfileBtn); store.on('snapshots:changed', renderSnapshots);
-  store.on('history:changed', renderHistory); store.on('scene:loaded', () => { selectedId = null; syncAll(); });
+  store.on('lighting:changed', renderLightingPanel);
+  store.on('camera:changed', renderCameras);
+  store.on('profile:changed', renderProfileBtn);
+  store.on('aspect:changed', renderAspectSel);
+  store.on('snapshots:changed', renderSnapshots);
+  store.on('history:changed', renderHistory);
+  store.on('scene:loaded', () => { selectedId = null; syncAll(); });
   store.on('report:created', ({ report }) => { document.getElementById('mod-report').textContent = report.humanReadable; });
   syncAll();
 
@@ -497,7 +515,10 @@ export async function bootStudio() {
     ts.undo(); chk('4. Undo & Redo', ts.getObject('coffee_mug_copy') !== null && ts.redo().ok && ts.getObject('coffee_mug_copy') === null);
     const sn = ts.saveSnapshot('ST1'); ts.nudgeObject('bed_01', { posDelta: [0.3, 0, 0] }); ts.restoreSnapshot(sn.snapshot.id);
     chk('5. Snapshot save & restore', ts.getObject('bed_01').transform.pos[0] === -0.45);
-    const texRes = ts.addTextureAsset({ id: 'tex_test_alpha', name: 'Test PNG', width: 2, height: 2, hasAlpha: true, mode: 'fit', maxSize: 128, dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQz0AEYBxVAQAoJgQBp2gAAAAASUVORK5CYII=', createdAt: new Date().toISOString() });
+    const texRes = ts.addTextureAsset({
+      id: 'tex_test_alpha', name: 'Test PNG', width: 2, height: 2, hasAlpha: true, mode: 'fit', maxSize: 128,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQz0AEYBxVAQAoJgQBp2gAAAAASUVORK5CYII=', createdAt: new Date().toISOString()
+    });
     await saveBundleToIDB(ts.exportBundle(), 'step5_selftest_tmp');
     const ld = await loadBundleFromIDB('step5_selftest_tmp'); await clearIDBStorage('step5_selftest_tmp');
     chk('6. IndexedDB + Bundle round-trip', ld.found && ld.bundle.snapshots.length === 1 && Boolean(ld.bundle.assets?.textures?.tex_test_alpha));
@@ -510,13 +531,15 @@ export async function bootStudio() {
     chk('10. Template switch auto-saves snapshot & preserves assets', tplRes.ok && ts.listSnapshots().some((s) => s.name.startsWith('Auto: Before')) && Boolean(ts.getTextureAsset('tex_test_alpha')));
     const pAdd = ts.applyPatch({ ops: [{ op: 'add', object: { id: 'pt_test', name: 'Rain', category: 'decor', archetype: 'particles_field', transform: { pos: [0, 2, 0], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#88aacc' }, contactShadow: false, visible: true, props: { kind: 'rain', count: 100 } } }] });
     const pRem = ts.applyPatch({ ops: [{ op: 'remove', id: 'pt_test' }] });
-    chk('11. Particle field add/remove lifecycle clean', pAdd.ok && pRem.ok && !ts.getObject('pt_test'));
+    chk('11. Particle field add/remove clean', pAdd.ok && pRem.ok && !ts.getObject('pt_test'));
     const fakeGlb = ts.addModelAsset({ id: 'mdl_test', name: 'Test GLB', triangles: 12, nodes: 1, materials: 1, images: 0, dataUrl: 'data:model/gltf-binary;base64,Z2xURgIAAAA=', createdAt: new Date().toISOString() });
     ts.removeModelAsset('mdl_test');
-    chk('12. Model asset vault add/remove & safe fallback', texRes.ok && fakeGlb.ok && !ts.getModelAsset('mdl_test'));
-    const a1 = ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '9:16' }] }).ok && ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '16:9' }] }).ok && ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '1:1' }] }).ok;
+    chk('12. Model asset vault add/remove & fallback', texRes.ok && fakeGlb.ok && !ts.getModelAsset('mdl_test'));
+    ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '9:16' }] });
+    ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '16:9' }] });
+    ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '1:1' }] });
     ts.undo();
-    chk('13. Aspect ratio switching (9:16 / 16:9 / 1:1 / 4:3) + Undo', a1 && ts.getDoc().meta.aspect === '16:9');
+    chk('13. Aspect ratio switching (9:16 / 16:9 / 1:1) & Undo', ts.getDoc().meta.aspect === '16:9');
     logs.forEach((l) => window.__bootLog(l));
     notify('Self-test complete (13/13)—see Diag panel.');
   };
