@@ -8,13 +8,16 @@ export const ALLOWED_ARCHETYPES = [
   'room_shell', 'door', 'window_blinds', 'wardrobe', 'bed', 'nightstand', 'desk', 'desk_chair',
   'rug', 'crt_monitor', 'pc_tower', 'keyboard', 'mouse', 'boombox', 'lava_lamp', 'desk_lamp',
   'coffee_mug', 'corkboard', 'wall_shelf', 'ceiling_fan', 'poster', 'floor_papers', 'image_plane',
-  'terrain_ground', 'structure_block', 'street_lamp', 'well_prop', 'entity_figure', 'particles_field', 'glb_model'
+  'terrain_ground', 'structure_block', 'street_lamp', 'well_prop', 'entity_figure', 'particles_field',
+  'glb_model', 'light_source'
 ];
+export const ALLOWED_LIGHT_TYPES = ['point', 'spot', 'directional'];
 export const ALLOWED_PATCH_OPS = ['add', 'update', 'remove', 'setLighting', 'setCamera', 'setRenderProfile', 'setAspect'];
 export const ALLOWED_TEXTURE_SIZES = [64, 128, 256];
 export const ALLOWED_TEXTURE_MODES = ['tile', 'fit'];
 export const MAX_CUSTOM_TEXTURES = 24;
 export const MAX_CUSTOM_MODELS = 8;
+export const MAX_DYNAMIC_LIGHTS = 5; // Counts ALL placed light_source objects (enabled and disabled)
 
 export const GLB_LIMITS = {
   maxFileBytes: 3 * 1024 * 1024,
@@ -29,17 +32,19 @@ export const GLB_LIMITS = {
 export const ID_REGEX = /^[a-zA-Z0-9_-]{2,48}$/;
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isVec2 = (v, min = 0.1, max = 32) =>
-  Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max);
-const isVec3 = (v, min = -500, max = 500) =>
-  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max);
+const isFiniteNum = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+const isVec2 = (v, min = 0.1, max = 32) => Array.isArray(v) && v.length === 2 && v.every((n) => isFiniteNum(n, min, max));
+const isVec3 = (v, min = -500, max = 500) => Array.isArray(v) && v.length === 3 && v.every((n) => isFiniteNum(n, min, max));
 const isHex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
 
 function validateMaterialFields(mat, lbl) {
   const e = [];
   if (mat.secondaryColor !== undefined && !isHex(mat.secondaryColor)) e.push(`${lbl}.secondaryColor invalid.`);
   if (mat.emissive !== undefined && !isHex(mat.emissive)) e.push(`${lbl}.emissive invalid.`);
-  if (mat.roughness !== undefined && (typeof mat.roughness !== 'number' || mat.roughness < 0 || mat.roughness > 1)) {
+  if (mat.emissiveIntensity !== undefined && !isFiniteNum(mat.emissiveIntensity, 0, 5)) {
+    e.push(`${lbl}.emissiveIntensity must be 0..5.`);
+  }
+  if (mat.roughness !== undefined && !isFiniteNum(mat.roughness, 0, 1)) {
     e.push(`${lbl}.roughness must be 0..1.`);
   }
   if (mat.textureId !== undefined && mat.textureId !== null && (typeof mat.textureId !== 'string' || !ID_REGEX.test(mat.textureId))) {
@@ -54,6 +59,24 @@ function validateMaterialFields(mat, lbl) {
   if (mat.alphaCutout !== undefined && typeof mat.alphaCutout !== 'boolean') {
     e.push(`${lbl}.alphaCutout boolean expected.`);
   }
+  return e;
+}
+
+export function validateLightSourceProps(p, lbl = 'props', { partial = false } = {}) {
+  const e = [];
+  if (!isPlain(p)) return [`${lbl}: must be an object.`];
+  if (!partial || p.lightType !== undefined) {
+    if (!ALLOWED_LIGHT_TYPES.includes(p.lightType)) {
+      e.push(`${lbl}.lightType must be ${ALLOWED_LIGHT_TYPES.join(', ')}.`);
+    }
+  }
+  if (p.intensity !== undefined && !isFiniteNum(p.intensity, 0, 12)) e.push(`${lbl}.intensity must be 0..12.`);
+  if (p.distance !== undefined && !isFiniteNum(p.distance, 0, 100)) e.push(`${lbl}.distance must be 0..100.`);
+  if (p.decay !== undefined && !isFiniteNum(p.decay, 0, 3)) e.push(`${lbl}.decay must be 0..3.`);
+  if (p.angle !== undefined && !isFiniteNum(p.angle, 0.05, 1.57)) e.push(`${lbl}.angle must be 0.05..1.57 radians.`);
+  if (p.penumbra !== undefined && !isFiniteNum(p.penumbra, 0, 1)) e.push(`${lbl}.penumbra must be 0..1.`);
+  if (p.enabled !== undefined && typeof p.enabled !== 'boolean') e.push(`${lbl}.enabled boolean expected.`);
+  if (p.showGizmo !== undefined && typeof p.showGizmo !== 'boolean') e.push(`${lbl}.showGizmo boolean expected.`);
   return e;
 }
 
@@ -75,15 +98,18 @@ export function validateSceneObject(o, lbl = 'object') {
   if (o.visible !== undefined && typeof o.visible !== 'boolean') e.push(`${lbl}.visible boolean expected.`);
   if (o.contactShadow !== undefined && typeof o.contactShadow !== 'boolean') e.push(`${lbl}.contactShadow boolean expected.`);
   if (o.props !== undefined && !isPlain(o.props)) e.push(`${lbl}.props object expected.`);
+  if (o.archetype === 'light_source') {
+    e.push(...validateLightSourceProps(o.props, `${lbl}.props`, { partial: false }));
+  }
   return e;
 }
 
 export function validateLighting(l) {
   const e = [];
   if (!isPlain(l)) return ['lighting required.'];
-  if (!isHex(l.ambientColor) || typeof l.ambientIntensity !== 'number' || l.ambientIntensity < 0 || l.ambientIntensity > 5) e.push('lighting.ambient invalid.');
-  if (!isPlain(l.keyLight) || !isVec3(l.keyLight.pos, -50, 50) || !isHex(l.keyLight.color) || typeof l.keyLight.intensity !== 'number' || l.keyLight.intensity < 0 || l.keyLight.intensity > 10) e.push('lighting.keyLight invalid.');
-  if (!isPlain(l.accentLight) || !isVec3(l.accentLight.pos, -50, 50) || !isHex(l.accentLight.color) || typeof l.accentLight.intensity !== 'number' || typeof l.accentLight.enabled !== 'boolean') e.push('lighting.accentLight invalid.');
+  if (!isHex(l.ambientColor) || !isFiniteNum(l.ambientIntensity, 0, 5)) e.push('lighting.ambient invalid.');
+  if (!isPlain(l.keyLight) || !isVec3(l.keyLight.pos, -50, 50) || !isHex(l.keyLight.color) || !isFiniteNum(l.keyLight.intensity, 0, 10)) e.push('lighting.keyLight invalid.');
+  if (!isPlain(l.accentLight) || !isVec3(l.accentLight.pos, -50, 50) || !isHex(l.accentLight.color) || !isFiniteNum(l.accentLight.intensity, 0, 10) || typeof l.accentLight.enabled !== 'boolean') e.push('lighting.accentLight invalid.');
   if (!isPlain(l.fog) || !isHex(l.fog.color) || typeof l.fog.near !== 'number' || l.fog.near < 0 || typeof l.fog.far !== 'number' || l.fog.far <= l.fog.near) e.push('lighting.fog invalid.');
   return e;
 }
@@ -91,7 +117,7 @@ export function validateLighting(l) {
 export function validateCameraPreset(c, k = 'camera') {
   const e = [];
   if (!isPlain(c)) return [`${k}: object required.`];
-  if (!ID_REGEX.test(c.id || '') || !c.label?.trim() || !isVec3(c.pos, -100, 100) || !isVec3(c.target, -100, 100) || typeof c.fov !== 'number' || c.fov < 20 || c.fov > 100) e.push(`${k} invalid.`);
+  if (!ID_REGEX.test(c.id || '') || !c.label?.trim() || !isVec3(c.pos, -100, 100) || !isVec3(c.target, -100, 100) || !isFiniteNum(c.fov, 20, 100)) e.push(`${k} invalid.`);
   return e;
 }
 
@@ -110,13 +136,18 @@ export function validateSceneDocument(doc) {
   if (!Array.isArray(doc.objects) || !doc.objects.length) e.push('objects empty.');
   else {
     const seen = new Set();
+    let dynamicLightCount = 0;
     doc.objects.forEach((o, i) => {
       e.push(...validateSceneObject(o, `objects[${i}]`));
+      if (o?.archetype === 'light_source') dynamicLightCount++;
       if (o?.id) {
         if (seen.has(o.id)) e.push(`Duplicate ID "${o.id}".`);
         seen.add(o.id);
       }
     });
+    if (dynamicLightCount > MAX_DYNAMIC_LIGHTS) {
+      e.push(`Dynamic light count (${dynamicLightCount}) exceeds MAX_DYNAMIC_LIGHTS (${MAX_DYNAMIC_LIGHTS}).`);
+    }
   }
   return { valid: e.length === 0, errors: e };
 }
@@ -124,16 +155,25 @@ export function validateSceneDocument(doc) {
 export function validatePatch(patch, doc) {
   const e = [];
   if (!isPlain(patch) || !Array.isArray(patch.ops) || !patch.ops.length) return { valid: false, errors: ['Patch requires ops array.'] };
-  const ids = new Set((doc?.objects || []).map((o) => o.id));
+  const objMap = new Map((doc?.objects || []).map((o) => [o.id, o]));
+  let lightCount = (doc?.objects || []).filter((o) => o.archetype === 'light_source').length;
+
   patch.ops.forEach((op, i) => {
     const p = `ops[${i}]`;
     if (!isPlain(op) || !ALLOWED_PATCH_OPS.includes(op.op)) { e.push(`${p}.op invalid.`); return; }
     if (op.op === 'add') {
       e.push(...validateSceneObject(op.object, `${p}.object`));
-      if (op.object && ids.has(op.object.id)) e.push(`${p}: duplicate ID "${op.object.id}".`);
-      else if (op.object?.id) ids.add(op.object.id);
+      if (op.object && objMap.has(op.object.id)) e.push(`${p}: duplicate ID "${op.object.id}".`);
+      else if (op.object?.id) {
+        if (op.object.archetype === 'light_source') {
+          lightCount++;
+          if (lightCount > MAX_DYNAMIC_LIGHTS) e.push(`${p}: Dynamic light limit (${MAX_DYNAMIC_LIGHTS}) reached (counts enabled and disabled lights).`);
+        }
+        objMap.set(op.object.id, op.object);
+      }
     } else if (op.op === 'update') {
-      if (!ids.has(op.id)) e.push(`${p}: "${op.id}" not found.`);
+      const target = objMap.get(op.id);
+      if (!target) e.push(`${p}: "${op.id}" not found.`);
       if (!isPlain(op.changes)) e.push(`${p}.changes required.`);
       else {
         if ('id' in op.changes || 'archetype' in op.changes) e.push(`${p}: immutable id/archetype.`);
@@ -141,11 +181,18 @@ export function validatePatch(patch, doc) {
           if (op.changes.material.color !== undefined && !isHex(op.changes.material.color)) e.push(`${p}.changes.material.color invalid.`);
           e.push(...validateMaterialFields(op.changes.material, `${p}.changes.material`));
         }
+        if (target?.archetype === 'light_source' && op.changes.props !== undefined) {
+          e.push(...validateLightSourceProps(op.changes.props, `${p}.changes.props`, { partial: true }));
+        }
       }
     } else if (op.op === 'remove') {
-      if (!ids.has(op.id)) e.push(`${p}: "${op.id}" not found.`);
+      const target = objMap.get(op.id);
+      if (!target) e.push(`${p}: "${op.id}" not found.`);
       else if (op.id === 'room_shell_01') e.push(`${p}: "room_shell_01" is protected.`);
-      else ids.delete(op.id);
+      else {
+        if (target.archetype === 'light_source') lightCount--;
+        objMap.delete(op.id);
+      }
     } else if (op.op === 'setLighting' && !isPlain(op.changes)) e.push(`${p}.changes required.`);
     else if (op.op === 'setCamera') {
       if (!ID_REGEX.test(op.cameraId || '')) e.push(`${p}.cameraId invalid.`);
@@ -161,8 +208,8 @@ export function validateTextureAsset(asset, lbl = 'texture') {
   if (!isPlain(asset)) return [`${lbl}: object required.`];
   if (typeof asset.id !== 'string' || !ID_REGEX.test(asset.id)) e.push(`${lbl}.id invalid.`);
   if (typeof asset.name !== 'string' || !asset.name.trim()) e.push(`${lbl}.name required.`);
-  if (typeof asset.width !== 'number' || asset.width < 1 || asset.width > 256) e.push(`${lbl}.width must be 1..256.`);
-  if (typeof asset.height !== 'number' || asset.height < 1 || asset.height > 256) e.push(`${lbl}.height must be 1..256.`);
+  if (!isFiniteNum(asset.width, 1, 256)) e.push(`${lbl}.width must be 1..256.`);
+  if (!isFiniteNum(asset.height, 1, 256)) e.push(`${lbl}.height must be 1..256.`);
   if (typeof asset.hasAlpha !== 'boolean') e.push(`${lbl}.hasAlpha boolean expected.`);
   if (!ALLOWED_TEXTURE_MODES.includes(asset.mode)) e.push(`${lbl}.mode must be tile or fit.`);
   if (!ALLOWED_TEXTURE_SIZES.includes(asset.maxSize)) e.push(`${lbl}.maxSize must be 64, 128, or 256.`);
@@ -179,15 +226,9 @@ export function validateModelAsset(asset, lbl = 'model') {
   if (!isPlain(asset)) return [`${lbl}: object required.`];
   if (typeof asset.id !== 'string' || !ID_REGEX.test(asset.id)) e.push(`${lbl}.id invalid.`);
   if (typeof asset.name !== 'string' || !asset.name.trim()) e.push(`${lbl}.name required.`);
-  if (typeof asset.triangles !== 'number' || asset.triangles < 1 || asset.triangles > GLB_LIMITS.maxTriangles) {
-    e.push(`${lbl}.triangles must be 1..${GLB_LIMITS.maxTriangles}.`);
-  }
-  if (typeof asset.nodes !== 'number' || asset.nodes < 1 || asset.nodes > GLB_LIMITS.maxNodes) {
-    e.push(`${lbl}.nodes must be 1..${GLB_LIMITS.maxNodes}.`);
-  }
-  if (typeof asset.materials !== 'number' || asset.materials < 0 || asset.materials > GLB_LIMITS.maxMaterials) {
-    e.push(`${lbl}.materials must be 0..${GLB_LIMITS.maxMaterials}.`);
-  }
+  if (!isFiniteNum(asset.triangles, 1, GLB_LIMITS.maxTriangles)) e.push(`${lbl}.triangles must be 1..${GLB_LIMITS.maxTriangles}.`);
+  if (!isFiniteNum(asset.nodes, 1, GLB_LIMITS.maxNodes)) e.push(`${lbl}.nodes must be 1..${GLB_LIMITS.maxNodes}.`);
+  if (!isFiniteNum(asset.materials, 0, GLB_LIMITS.maxMaterials)) e.push(`${lbl}.materials must be 0..${GLB_LIMITS.maxMaterials}.`);
   if (typeof asset.dataUrl !== 'string' || !/^data:(model\/gltf-binary|application\/octet-stream);base64,/.test(asset.dataUrl)) {
     e.push(`${lbl}.dataUrl must be a base64 GLB data URL.`);
   } else if (asset.dataUrl.length > GLB_LIMITS.maxDataUrlChars) {
