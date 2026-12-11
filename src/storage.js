@@ -1,14 +1,10 @@
 // src/storage.js
-import { ALLOWED_ARCHETYPES, ALLOWED_PATCH_OPS, validateProjectBundle } from './schema.js';
+import { ALLOWED_ARCHETYPES, ALLOWED_LIGHT_TYPES, ALLOWED_PATCH_OPS, MAX_DYNAMIC_LIGHTS, validateProjectBundle } from './schema.js';
 
-const DB_NAME = 'ps1_scene_studio_db';
-const DB_VER = 1;
-const OS_NAME = 'project_bundles';
-const DEF_KEY = 'active_project_v1';
+const DB_NAME = 'ps1_scene_studio_db', DB_VER = 1, OS_NAME = 'project_bundles', DEF_KEY = 'active_project_v1';
 
 export function getStorageDiagnostics() {
-  const p = location.protocol, o = location.origin;
-  const sand = o === 'null' || p === 'content:' || p === 'file:';
+  const p = location.protocol, o = location.origin, sand = o === 'null' || p === 'content:' || p === 'file:';
   if (!window.indexedDB) return { status: 'unavailable', message: 'IndexedDB unavailable. Use Download .json backups.' };
   if (sand) return { status: 'warning', message: `Sandboxed (${p}). Host on GitHub Pages for persistent IndexedDB; use .json backups.` };
   return { status: 'ready', message: `IndexedDB auto-save active (${o}).` };
@@ -18,11 +14,8 @@ function openDB() {
   return new Promise((res, rej) => {
     if (!window.indexedDB) return rej(new Error('IndexedDB unsupported.'));
     const r = indexedDB.open(DB_NAME, DB_VER);
-    r.onupgradeneeded = () => {
-      if (!r.result.objectStoreNames.contains(OS_NAME)) r.result.createObjectStore(OS_NAME, { keyPath: 'storageKey' });
-    };
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(OS_NAME)) r.result.createObjectStore(OS_NAME, { keyPath: 'storageKey' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
 
@@ -66,76 +59,46 @@ export function attachAutoSave(store, { storageKey = DEF_KEY, debounceMs = 250, 
   const flush = async () => {
     if (tid) { clearTimeout(tid); tid = null; }
     if (!dirty) return { ok: true, skipped: true };
-    try {
-      const r = await saveBundleToIDB(store.exportBundle(), storageKey);
-      dirty = false; onStatus?.({ state: 'saved', detail: r.savedAt });
-      return r;
-    } catch (err) {
-      onStatus?.({ state: 'error', detail: err.message });
-      return { ok: false, error: err.message };
-    }
+    try { const r = await saveBundleToIDB(store.exportBundle(), storageKey); dirty = false; onStatus?.({ state: 'saved', detail: r.savedAt }); return r; }
+    catch (err) { onStatus?.({ state: 'error', detail: err.message }); return { ok: false, error: err.message }; }
   };
-  const sched = () => {
-    dirty = true; onStatus?.({ state: 'pending' });
-    if (tid) clearTimeout(tid);
-    tid = setTimeout(flush, debounceMs);
-  };
-  const evs = [
-    'object:added', 'object:updated', 'object:removed',
-    'lighting:changed', 'camera:changed', 'profile:changed',
-    'snapshots:changed', 'assets:changed', 'scene:loaded'
-  ];
+  const sched = () => { dirty = true; onStatus?.({ state: 'pending' }); if (tid) clearTimeout(tid); tid = setTimeout(flush, debounceMs); };
+  const evs = ['object:added', 'object:updated', 'object:removed', 'lighting:changed', 'camera:changed', 'profile:changed', 'aspect:changed', 'snapshots:changed', 'assets:changed', 'scene:loaded'];
   const unsubs = evs.map((e) => store.on(e, sched));
   const onVis = () => { if (document.visibilityState === 'hidden') flush(); };
-  document.addEventListener('visibilitychange', onVis);
-  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', onVis); window.addEventListener('pagehide', flush);
   return {
-    flush,
-    forceSaveNow: () => { dirty = true; return flush(); },
-    detach() {
-      unsubs.forEach((u) => u());
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('pagehide', flush);
-    }
+    flush, forceSaveNow: () => { dirty = true; return flush(); },
+    detach() { unsubs.forEach((u) => u()); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('pagehide', flush); }
   };
 }
 
 export function downloadProjectBackup(store) {
-  const b = store.exportBundle();
-  const fn = `${b.activeScene.meta.id}_backup_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
-  const txt = JSON.stringify(b, null, 2);
-  const url = URL.createObjectURL(new Blob([txt], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url; a.download = fn;
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  const b = store.exportBundle(), fn = `${b.activeScene.meta.id}_backup_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+  const txt = JSON.stringify(b, null, 2), url = URL.createObjectURL(new Blob([txt], { type: 'application/json' }));
+  const a = document.createElement('a'); a.href = url; a.download = fn; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
   return { filename: fn, bytes: txt.length };
 }
 
 export async function restoreProjectBackupFile(file, store, key = DEF_KEY) {
   if (!file) return { ok: false, errors: ['No file selected.'] };
-  let parsed;
-  try { parsed = JSON.parse(await file.text()); }
-  catch (e) { return { ok: false, errors: [`Invalid JSON: ${e.message}`] }; }
-  const c = validateProjectBundle(parsed);
-  if (!c.valid) return { ok: false, errors: c.errors };
-  const res = store.loadBundle(parsed);
-  if (!res.ok) return res;
+  let parsed; try { parsed = JSON.parse(await file.text()); } catch (e) { return { ok: false, errors: [`Invalid JSON: ${e.message}`] }; }
+  const c = validateProjectBundle(parsed); if (!c.valid) return { ok: false, errors: c.errors };
+  const res = store.loadBundle(parsed); if (!res.ok) return res;
   try { await saveBundleToIDB(store.exportBundle(), key); } catch (_) {}
   return {
-    ok: true,
-    objectCount: parsed.activeScene.objects.length,
-    snapshotCount: parsed.snapshots.length,
-    textureCount: Object.keys(parsed.assets?.textures || {}).length,
-    modelCount: Object.keys(parsed.assets?.models || {}).length
+    ok: true, objectCount: parsed.activeScene.objects.length, snapshotCount: parsed.snapshots.length,
+    textureCount: Object.keys(parsed.assets?.textures || {}).length, modelCount: Object.keys(parsed.assets?.models || {}).length
   };
 }
 
 export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = []) {
   const fmt = (a) => `[${a.map((n) => Number(n.toFixed(3))).join(', ')}]`;
+  const lightCount = doc.objects.filter((o) => o.archetype === 'light_source').length;
   const lines = [
     `=== AI SCENE CONTEXT (Schema v${doc.schemaVersion}) ===`,
-    `Project: ${doc.meta.id} ("${doc.meta.name}") | Aspect: ${doc.meta.aspect} | Profile: ${doc.renderProfile}`,
+    `Project: ${doc.meta.id} ("${doc.meta.name}") | Aspect: ${doc.meta.aspect} | Profile: ${doc.renderProfile} | Dynamic Lights: ${lightCount}/${MAX_DYNAMIC_LIGHTS}`,
     `Lighting: ambient=${doc.lighting.ambientColor}(${doc.lighting.ambientIntensity}) | key=${doc.lighting.keyLight.color}(${doc.lighting.keyLight.intensity})@${fmt(doc.lighting.keyLight.pos)} | fog=${doc.lighting.fog.color}[${doc.lighting.fog.near}..${doc.lighting.fog.far}]`,
     `Cameras (active="${doc.cameras.activeId}"):`
   ];
@@ -144,7 +107,9 @@ export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets 
   doc.objects.forEach((o) => {
     const tex = o.material.textureId ? ` tex=${o.material.textureId}` : '';
     const mdl = o.props?.modelId ? ` model=${o.props.modelId}` : '';
-    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${mdl}`);
+    const em = o.material.emissive && (o.material.emissiveIntensity ?? 0) > 0 ? ` em=${o.material.emissive}(${o.material.emissiveIntensity})` : '';
+    const lt = o.archetype === 'light_source' ? ` light=${o.props.lightType}(int=${o.props.intensity ?? 2},dist=${o.props.distance ?? 10},on=${o.props.enabled !== false})` : '';
+    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${em}${tex}${mdl}${lt}`);
   });
   if (textureAssets.length) {
     lines.push(`Custom Textures (${textureAssets.length}):`);
@@ -155,6 +120,6 @@ export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets 
     modelAssets.forEach((m) => lines.push(`  - ${m.id} ("${m.name}") [${m.triangles} tris]`));
   }
   if (snaps.length) lines.push(`Snapshots (${snaps.length}): ${snaps.map((s) => `"${s.name}"`).join(', ')}`);
-  lines.push(`Allowed Ops: ${ALLOWED_PATCH_OPS.join(', ')} | Archetypes: ${ALLOWED_ARCHETYPES.join(', ')} | === END ===`);
+  lines.push(`Allowed Ops: ${ALLOWED_PATCH_OPS.join(', ')} | Light Types: ${ALLOWED_LIGHT_TYPES.join(', ')} | Archetypes: ${ALLOWED_ARCHETYPES.join(', ')} | === END ===`);
   return lines.join('\n');
 }

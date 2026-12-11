@@ -1,6 +1,6 @@
 // src/store.js
 import {
-  BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS,
+  BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS, MAX_DYNAMIC_LIGHTS,
   validateSceneDocument, validatePatch, validateTextureAsset,
   validateModelAsset, validateAssetsBlock, validateProjectBundle
 } from './schema.js';
@@ -77,6 +77,8 @@ export class SceneStore {
 
   getDoc() { return cloneJSON(this._doc); }
   getObject(id) { const f = this._doc.objects.find((o) => o.id === id); return f ? cloneJSON(f) : null; }
+  getDynamicLightCount() { return this._doc.objects.filter((o) => o.archetype === 'light_source').length; }
+  getDynamicLightLimit() { return MAX_DYNAMIC_LIGHTS; }
   getHistoryState() { return { canUndo: this._undo.length > 0, canRedo: this._redo.length > 0, undoCount: this._undo.length, redoCount: this._redo.length }; }
   hasSavedCustomLighting() { return this._savedCustomLighting !== null; }
   on(ev, fn) { if (!this._ls.has(ev)) this._ls.set(ev, new Set()); this._ls.get(ev).add(fn); return () => this._ls.get(ev)?.delete(fn); }
@@ -165,12 +167,13 @@ export class SceneStore {
     if (!this._undo.length) return { ok: false };
     const before = cloneJSON(this._doc), prev = this._undo.pop();
     this._redo.push(before); this._doc = prev;
+    const report = buildModificationReport(before, prev, { source: 'undo', summary: 'Undo' });
+    this._lastReport = report;
     if (before.objects.length !== prev.objects.length || before.meta.id !== prev.meta.id) {
-      this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('history:changed', this.getHistoryState());
-    } else {
-      const report = buildModificationReport(before, prev, { source: 'undo', summary: 'Undo' });
-      this._lastReport = report; this._emitDiff(before, prev, report);
-    }
+      this._emit('scene:loaded', { doc: this.getDoc() });
+      this._emit('history:changed', this.getHistoryState());
+      this._emit('report:created', { report: cloneJSON(report) });
+    } else this._emitDiff(before, prev, report);
     return { ok: true };
   }
 
@@ -178,12 +181,13 @@ export class SceneStore {
     if (!this._redo.length) return { ok: false };
     const before = cloneJSON(this._doc), next = this._redo.pop();
     this._undo.push(before); this._doc = next;
+    const report = buildModificationReport(before, next, { source: 'redo', summary: 'Redo' });
+    this._lastReport = report;
     if (before.objects.length !== next.objects.length || before.meta.id !== next.meta.id) {
-      this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('history:changed', this.getHistoryState());
-    } else {
-      const report = buildModificationReport(before, next, { source: 'redo', summary: 'Redo' });
-      this._lastReport = report; this._emitDiff(before, next, report);
-    }
+      this._emit('scene:loaded', { doc: this.getDoc() });
+      this._emit('history:changed', this.getHistoryState());
+      this._emit('report:created', { report: cloneJSON(report) });
+    } else this._emitDiff(before, next, report);
     return { ok: true };
   }
 
