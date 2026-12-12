@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PS1 Scene Studio — Milestone 2B</title>
+  <title>PS1 Scene Studio — Dynamic Lighting</title>
   <style>
     :root { --bg:#07090e; --p1:#10151f; --p2:#161d2b; --bd:#263247; --tx:#e6edf3; --mu:#8b9bb4; --ac:#2f81f7; --ok:#2ea043; --wn:#d29922; --er:#f85149; }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -22,11 +22,11 @@
     #diag-panel.hidden { display:none; }
     #workspace { flex:1; min-height:0; display:flex; flex-direction:column; }
     #stage-col { display:flex; flex-direction:column; flex:0 0 auto; background:#040609; border-bottom:1px solid var(--bd); }
-    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; min-width:0; overflow:hidden; }
+    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; overflow:hidden; }
     #app.full-view #stage-col { flex:1; border-bottom:none; }
     #app.full-view #stage-wrap { height:100%; }
     #app.full-view #studio-dock { display:none; }
-    #viewport { width:240px; height:180px; max-width:100%; max-height:100%; background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; }
+    #viewport { background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; flex-shrink:0; }
     #cam-bar, #tool-bar, #nudge-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--p1); border-top:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
     #nudge-bar { background:#131a27; flex-wrap:wrap; }
     #nudge-bar.hidden { display:none; }
@@ -48,7 +48,7 @@
     button.good { background:#238636; border-color:#2ea043; }
     button.danger { background:#6e2024; border-color:#f85149; }
     button:disabled { opacity:0.4; pointer-events:none; }
-    select.compact { width:auto; min-height:32px; padding:4px 8px; font-size:12px; flex-shrink:0; }
+    .compact-sel { width:auto !important; min-height:32px !important; padding:4px 6px !important; font-size:11px !important; flex-shrink:0; }
     .card { background:var(--p2); border:1px solid var(--bd); border-radius:8px; padding:10px; margin-bottom:10px; }
     .ctitle { font-size:11px; text-transform:uppercase; letter-spacing:0.7px; color:var(--mu); margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; }
     .row { display:flex; gap:6px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
@@ -97,7 +97,7 @@
     <div id="diag-panel">
       <div id="diag-log"></div>
       <div class="row" style="margin-top:6px;margin-bottom:0">
-        <button id="selftest-btn" class="primary" style="display:none">Run 2B+Aspect Self-Test (13)</button>
+        <button id="selftest-btn" class="primary" style="display:none">Run Self-Test (15)</button>
       </div>
     </div>
 
@@ -105,11 +105,11 @@
       <section id="stage-col">
         <div id="stage-wrap"><div id="viewport"></div></div>
         <div id="cam-bar">
-          <select id="aspect-sel" class="compact" title="Output Aspect Ratio">
+          <select id="aspect-sel" class="compact-sel" title="Output Aspect Ratio">
+            <option value="4:3">4:3</option>
             <option value="9:16">9:16 Shorts</option>
             <option value="16:9">16:9 Wide</option>
             <option value="1:1">1:1 Square</option>
-            <option value="4:3">4:3 Retro</option>
           </select>
           <span style="font-size:10px;color:#8b9bb4">CAM:</span>
           <div id="cam-buttons" class="grp"></div>
@@ -122,6 +122,7 @@
           <button data-tool="scale">Scale</button>
           <button id="dup-btn">Duplicate</button>
           <button id="del-btn" class="danger">Delete</button>
+          <span id="light-count-badge" class="pill">Lights: 0/5</span>
         </div>
         <div id="nudge-bar" class="hidden"></div>
       </section>
@@ -137,6 +138,9 @@
         <section id="tab-hierarchy" class="tab-pane active">
           <div class="row">
             <select id="add-prop-sel" style="flex:1">
+              <option value="light_point">Point Light (Bulb / Lantern)</option>
+              <option value="light_spot">Spot Light (Beam / Lamp)</option>
+              <option value="light_dir">Directional Light (Sun / Moon)</option>
               <option value="structure_block">Block / Wall / Crate</option>
               <option value="entity_figure">Horror Figure</option>
               <option value="street_lamp">Street Lamp</option>
@@ -152,7 +156,7 @@
 
         <section id="tab-inspector" class="tab-pane">
           <div id="inspector-content">
-            <div class="card" style="color:#8b9bb4;font-size:12px">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>
+            <div class="card" style="color:#8b9bb4;font-size:12px">Tap an object or light in the viewport/Hierarchy to inspect and edit its properties.</div>
           </div>
         </section>
 
@@ -195,6 +199,7 @@
 
         <section id="tab-scene" class="tab-pane">
           <div id="storage-diag" class="bmini"></div>
+
           <div class="card">
             <div class="ctitle"><span>Starter Templates (Auto-Snapshots First)</span></div>
             <div class="row" style="margin-bottom:0">
@@ -202,6 +207,7 @@
               <button id="load-tpl-btn" class="primary">Load</button>
             </div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>Mood Presets (Reversible)</span></div>
             <div class="row" style="margin-bottom:6px">
@@ -210,8 +216,9 @@
             </div>
             <button id="restore-mood-btn" disabled style="width:100%">Restore Previous Custom Lighting</button>
           </div>
+
           <div class="card">
-            <div class="ctitle"><span>Lighting &amp; Atmosphere</span></div>
+            <div class="ctitle"><span>Global Environment Lighting</span></div>
             <div class="grid3">
               <div class="fld"><label>Ambient</label><input type="color" id="l-amb-col" /></div>
               <div class="fld"><label>Key Light</label><input type="color" id="l-key-col" /></div>
@@ -226,6 +233,7 @@
               <div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div>
             </div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>Named Approved Snapshots</span></div>
             <div class="row">
@@ -234,6 +242,7 @@
             </div>
             <div id="snap-list"></div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>Project Backup &amp; Storage</span></div>
             <div class="row">
@@ -243,6 +252,7 @@
               <button id="reset-btn" class="danger">Reset</button>
             </div>
           </div>
+
           <div class="card">
             <div class="ctitle"><span>AI Context &amp; Patch Runner</span><button id="copy-ctx-btn">Copy Context</button></div>
             <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON...'></textarea>
