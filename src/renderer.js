@@ -20,18 +20,17 @@ export const RENDER_PROFILES = {
 };
 
 const RETRO_VERT = `precision highp float; varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
-
 const RETRO_FRAG = `
   precision highp float;
   uniform sampler2D tDiffuse; uniform vec2 uResolution;
   uniform float uColorLevels, uDitherStrength, uScanline, uVignette;
   varying vec2 vUv;
-  float bayer4x4(vec2 pos) {
-    int x = int(mod(pos.x, 4.0)), y = int(mod(pos.y, 4.0)), idx = y * 4 + x;
-    if (idx == 0)  return 0.0/16.0;  if (idx == 1)  return 8.0/16.0;  if (idx == 2)  return 2.0/16.0;  if (idx == 3)  return 10.0/16.0;
-    if (idx == 4)  return 12.0/16.0; if (idx == 5)  return 4.0/16.0;  if (idx == 6)  return 14.0/16.0; if (idx == 7)  return 6.0/16.0;
-    if (idx == 8)  return 3.0/16.0;  if (idx == 9)  return 11.0/16.0; if (idx == 10) return 1.0/16.0;  if (idx == 11) return 9.0/16.0;
-    if (idx == 12) return 15.0/16.0; if (idx == 13) return 7.0/16.0;  if (idx == 14) return 13.0/16.0; return 5.0/16.0;
+  float bayer4x4(vec2 p) {
+    int x = int(mod(p.x, 4.0)), y = int(mod(p.y, 4.0)), i = y * 4 + x;
+    if (i==0) return 0.0/16.0; if (i==1) return 8.0/16.0; if (i==2) return 2.0/16.0; if (i==3) return 10.0/16.0;
+    if (i==4) return 12.0/16.0; if (i==5) return 4.0/16.0; if (i==6) return 14.0/16.0; if (i==7) return 6.0/16.0;
+    if (i==8) return 3.0/16.0; if (i==9) return 11.0/16.0; if (i==10) return 1.0/16.0; if (i==11) return 9.0/16.0;
+    if (i==12) return 15.0/16.0; if (i==13) return 7.0/16.0; if (i==14) return 13.0/16.0; return 5.0/16.0;
   }
   void main() {
     vec2 pc = floor(vUv * uResolution), uv = (pc + 0.5) / uResolution;
@@ -52,11 +51,9 @@ export class RetroSceneRenderer {
     this.onError = onError || (() => {});
     this.onFirstFrame = onFirstFrame || (() => {});
 
-    this.textures = new RetroTextureLibrary();
-    this.models = new RetroModelLibrary();
-    this.meshRegistry = new Map();
-    this._particleSystems = new Map();
-    this.selectedId = null;
+    this.textures = new RetroTextureLibrary(); this.models = new RetroModelLibrary();
+    this.meshRegistry = new Map(); this._particleSystems = new Map(); this._lightGizmos = new Map();
+    this._gizmosVisible = true; this.selectedId = null;
 
     this._disposed = false; this._rafId = null; this._resizeRaf = null; this._firstFrameDone = false;
     this._lastFrameMs = 0; this._fpsFrames = 0; this._fpsStart = performance.now();
@@ -64,13 +61,9 @@ export class RetroSceneRenderer {
     this._lastW = 0; this._lastH = 0; this._lastAspect = ''; this._baseCamFov = 50;
 
     try {
-      this._initThree();
-      this._initPostProcess();
-      this._bindStoreEvents();
-      this._bindTouchInteraction();
+      this._initThree(); this._initPostProcess(); this._bindStoreEvents(); this._bindTouchInteraction();
       this._syncVaultAssets(this.store.getAssets?.() || {});
-      this.loadFullScene(this.store.getDoc());
-      this.start();
+      this.loadFullScene(this.store.getDoc()); this.start();
     } catch (err) { this.onError(err); throw err; }
   }
 
@@ -95,24 +88,20 @@ export class RetroSceneRenderer {
 
     this._selBox = new THREE.Box3();
     this._selHelper = new THREE.Box3Helper(this._selBox, 0x79c0ff);
-    this._selHelper.visible = false;
-    this.scene.add(this._selHelper);
+    this._selHelper.visible = false; this.scene.add(this._selHelper);
     this.raycaster = new THREE.Raycaster();
 
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onContextLost(true); });
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
-      this._initPostProcess();
-      this._syncVaultAssets(this.store.getAssets?.() || {});
-      this.loadFullScene(this.store.getDoc());
-      this.onContextLost(false);
+      this._initPostProcess(); this._syncVaultAssets(this.store.getAssets?.() || {});
+      this.loadFullScene(this.store.getDoc()); this.onContextLost(false);
     });
 
     this._onWinResize = () => this._scheduleResize();
     window.addEventListener('resize', this._onWinResize);
     if (typeof ResizeObserver !== 'undefined') {
-      const targetEl = this.container.parentElement || this.container;
       this._ro = new ResizeObserver(() => this._scheduleResize());
-      this._ro.observe(targetEl);
+      this._ro.observe(this.container.parentElement || this.container);
     }
     this._handleResize();
   }
@@ -120,53 +109,41 @@ export class RetroSceneRenderer {
   _scheduleResize() {
     if (this._disposed) return;
     if (this._resizeRaf) cancelAnimationFrame(this._resizeRaf);
-    this._resizeRaf = requestAnimationFrame(() => {
-      this._resizeRaf = null;
-      this._handleResize();
-    });
+    this._resizeRaf = requestAnimationFrame(() => { this._resizeRaf = null; this._handleResize(); });
   }
 
   _computeAdaptedFov(baseFov, aspectKey) {
     const ar = ASPECT_FACTORS[aspectKey] || (4 / 3);
     if (ar >= 4 / 3) return baseFov;
-    const baseRad = THREE.MathUtils.degToRad(baseFov);
-    const tanH = Math.tan(baseRad * 0.5) * (4 / 3);
+    const tanH = Math.tan(THREE.MathUtils.degToRad(baseFov) * 0.5) * (4 / 3);
     const vLockDeg = THREE.MathUtils.radToDeg(2 * Math.atan(tanH / ar));
     return Number(Math.min(88, baseFov + 0.65 * (vLockDeg - baseFov)).toFixed(2));
   }
 
   _initPostProcess() {
-    const doc = this.store.getDoc();
-    const prof = RENDER_PROFILES[doc.renderProfile] || RENDER_PROFILES.balanced;
+    const doc = this.store.getDoc(), prof = RENDER_PROFILES[doc.renderProfile] || RENDER_PROFILES.balanced;
     const aspectKey = ASPECT_FACTORS[doc.meta.aspect] ? doc.meta.aspect : '4:3';
     const [rw, rh] = prof.res[aspectKey] || prof.res['4:3'];
-
     if (this.renderTarget) this.renderTarget.dispose();
     this.renderTarget = new THREE.WebGLRenderTarget(rw, rh, {
-      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
-      generateMipmaps: false, type: THREE.UnsignedByteType, depthBuffer: true
+      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, type: THREE.UnsignedByteType, depthBuffer: true
     });
     if (!this.postScene) {
-      this.postScene = new THREE.Scene();
-      this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      this.postScene = new THREE.Scene(); this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       this.postMat = new THREE.ShaderMaterial({
         vertexShader: RETRO_VERT, fragmentShader: RETRO_FRAG, depthWrite: false, depthTest: false,
         uniforms: {
-          tDiffuse: { value: this.renderTarget.texture },
-          uResolution: { value: new THREE.Vector2(rw, rh) },
+          tDiffuse: { value: this.renderTarget.texture }, uResolution: { value: new THREE.Vector2(rw, rh) },
           uColorLevels: { value: prof.colorLevels }, uDitherStrength: { value: prof.ditherStrength },
           uScanline: { value: prof.scanlineIntensity }, uVignette: { value: prof.vignetteStrength }
         }
       });
-      this.postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
-      this.postScene.add(this.postQuad);
+      this.postQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat); this.postScene.add(this.postQuad);
     } else {
       this.postMat.uniforms.tDiffuse.value = this.renderTarget.texture;
       this.postMat.uniforms.uResolution.value.set(rw, rh);
-      this.postMat.uniforms.uColorLevels.value = prof.colorLevels;
-      this.postMat.uniforms.uDitherStrength.value = prof.ditherStrength;
-      this.postMat.uniforms.uScanline.value = prof.scanlineIntensity;
-      this.postMat.uniforms.uVignette.value = prof.vignetteStrength;
+      this.postMat.uniforms.uColorLevels.value = prof.colorLevels; this.postMat.uniforms.uDitherStrength.value = prof.ditherStrength;
+      this.postMat.uniforms.uScanline.value = prof.scanlineIntensity; this.postMat.uniforms.uVignette.value = prof.vignetteStrength;
     }
     this._activeProfile = prof;
   }
@@ -174,35 +151,34 @@ export class RetroSceneRenderer {
   _handleResize() {
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT') return;
-
-    const doc = this.store.getDoc();
-    const aspectKey = ASPECT_FACTORS[doc.meta.aspect] ? doc.meta.aspect : '4:3';
-    const ar = ASPECT_FACTORS[aspectKey];
+    const doc = this.store.getDoc(), aspectKey = ASPECT_FACTORS[doc.meta.aspect] ? doc.meta.aspect : '4:3', ar = ASPECT_FACTORS[aspectKey];
     const parent = this.container.parentElement;
     const availW = Math.max(120, (parent ? parent.clientWidth - 12 : this.container.clientWidth));
     const availH = Math.max(120, (parent ? parent.clientHeight - 12 : this.container.clientHeight));
-
     let w, h;
     if (availW / availH > ar) { h = availH; w = Math.max(120, Math.round(h * ar)); }
     else { w = availW; h = Math.max(120, Math.round(w / ar)); }
-
     if (w === this._lastW && h === this._lastH && aspectKey === this._lastAspect) return;
     this._lastW = w; this._lastH = h; this._lastAspect = aspectKey;
 
-    this.container.style.width = `${w}px`;
-    this.container.style.height = `${h}px`;
+    this.container.style.width = `${w}px`; this.container.style.height = `${h}px`;
     this.renderer.setSize(w, h, false);
-    this.renderer.domElement.style.width = `${w}px`;
-    this.renderer.domElement.style.height = `${h}px`;
-
-    this.camera.aspect = ar;
-    this.camera.fov = this._computeAdaptedFov(this._baseCamFov, aspectKey);
+    this.renderer.domElement.style.width = `${w}px`; this.renderer.domElement.style.height = `${h}px`;
+    this.camera.aspect = ar; this.camera.fov = this._computeAdaptedFov(this._baseCamFov, aspectKey);
     this.camera.updateProjectionMatrix();
   }
 
+  setEditorGizmosVisible(visible) {
+    this._gizmosVisible = Boolean(visible);
+    for (const [id, gizmo] of this._lightGizmos.entries()) {
+      const obj = this.store.getObject(id);
+      gizmo.visible = this._gizmosVisible && (obj ? (obj.visible !== false && obj.props?.showGizmo !== false) : true);
+    }
+  }
+
   _syncVaultAssets({ textures = {}, models = {}, removedId = null, removedModelId = null } = {}) {
-    this.textures.syncCustomTextures(textures, (readyId) => this._refreshObjectsUsingTexture(readyId));
-    this.models.syncModels(models, (readyModelId) => this._refreshObjectsUsingModel(readyModelId));
+    this.textures.syncCustomTextures(textures, (id) => this._refreshObjectsUsingTexture(id));
+    this.models.syncModels(models, (id) => this._refreshObjectsUsingModel(id));
     if (removedId) this._refreshObjectsUsingTexture(removedId);
     if (removedModelId) this._refreshObjectsUsingModel(removedModelId);
   }
@@ -222,8 +198,7 @@ export class RetroSceneRenderer {
   }
 
   _rebuildSingleObject(obj) {
-    this._removeObjectMesh(obj.id);
-    this._addObjectMesh(obj);
+    this._removeObjectMesh(obj.id); this._addObjectMesh(obj);
     if (this.selectedId === obj.id) { this._selBox.setFromObject(this.meshRegistry.get(obj.id)); this._selHelper.visible = true; }
     this._singleUpdateCount++;
   }
@@ -233,24 +208,15 @@ export class RetroSceneRenderer {
       this.store.on('object:added', ({ object }) => { this._addObjectMesh(object); this._singleUpdateCount++; }),
       this.store.on('object:updated', ({ id, object, changedFields }) => { this._updateObjectInPlace(id, object, changedFields); this._singleUpdateCount++; }),
       this.store.on('object:removed', ({ id }) => {
-        this._removeObjectMesh(id);
-        if (this.selectedId === id) this.selectObject(null, { notify: true });
-        this._singleUpdateCount++;
+        this._removeObjectMesh(id); if (this.selectedId === id) this.selectObject(null, { notify: true }); this._singleUpdateCount++;
       }),
-      this.store.on('assets:changed', (payload) => this._syncVaultAssets(payload)),
+      this.store.on('assets:changed', (p) => this._syncVaultAssets(p)),
       this.store.on('lighting:changed', ({ lighting }) => this._applyLighting(lighting)),
       this.store.on('camera:changed', ({ cameras }) => this.applyCameraPreset(cameras.activeId, cameras)),
-      this.store.on('aspect:changed', () => {
-        this._initPostProcess();
-        this._lastAspect = '';
-        this._handleResize();
-      }),
+      this.store.on('aspect:changed', () => { this._initPostProcess(); this._lastAspect = ''; this._handleResize(); }),
       this.store.on('profile:changed', () => {
         this._initPostProcess();
-        for (const id of [...this._particleSystems.keys()]) {
-          const obj = this.store.getObject(id);
-          if (obj) this._rebuildSingleObject(obj);
-        }
+        for (const id of [...this._particleSystems.keys()]) { const o = this.store.getObject(id); if (o) this._rebuildSingleObject(o); }
       }),
       this.store.on('scene:loaded', ({ doc }) => this.loadFullScene(doc))
     ];
@@ -268,18 +234,16 @@ export class RetroSceneRenderer {
     this.raycaster.setFromCamera(ndc, this.camera);
     const targets = [];
     for (const [id, grp] of this.meshRegistry.entries()) {
-      if (id !== 'room_shell_01' && grp.visible && !this._particleSystems.has(id) && grp.userData.archetype !== 'terrain_ground') targets.push(grp);
+      const hiddenLight = grp.userData.archetype === 'light_source' && (!this._gizmosVisible || !this._lightGizmos.get(id)?.visible);
+      if (id !== 'room_shell_01' && grp.visible && !hiddenLight && !this._particleSystems.has(id) && grp.userData.archetype !== 'terrain_ground') targets.push(grp);
     }
     const hits = this.raycaster.intersectObjects(targets, true);
-    if (hits.length) {
-      let n = hits[0].object; while (n && !n.userData?.objectId) n = n.parent;
-      this.selectObject(n?.userData?.objectId || null, { notify: true });
-    } else this.selectObject(null, { notify: true });
+    if (hits.length) { let n = hits[0].object; while (n && !n.userData?.objectId) n = n.parent; this.selectObject(n?.userData?.objectId || null, { notify: true }); }
+    else this.selectObject(null, { notify: true });
   }
 
   selectObject(id, { notify = false } = {}) {
-    this.selectedId = id;
-    const grp = id ? this.meshRegistry.get(id) : null;
+    this.selectedId = id; const grp = id ? this.meshRegistry.get(id) : null;
     if (grp) { this._selBox.setFromObject(grp); this._selHelper.visible = true; } else this._selHelper.visible = false;
     if (notify) this.onSelectObject(id);
   }
@@ -287,13 +251,10 @@ export class RetroSceneRenderer {
   loadFullScene(doc) {
     this._rebuildCount++;
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
-    this._particleSystems.clear();
+    this._particleSystems.clear(); this._lightGizmos.clear();
     doc.objects.forEach((o) => this._addObjectMesh(o));
-    this._applyLighting(doc.lighting);
-    this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
-    this._initPostProcess();
-    this._lastAspect = '';
-    this._handleResize();
+    this._applyLighting(doc.lighting); this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
+    this._initPostProcess(); this._lastAspect = ''; this._handleResize();
     this.selectObject(this.selectedId && this.meshRegistry.has(this.selectedId) ? this.selectedId : null);
   }
 
@@ -302,20 +263,15 @@ export class RetroSceneRenderer {
     this.keyLight.position.set(...l.keyLight.pos); this.keyLight.color.set(l.keyLight.color); this.keyLight.intensity = l.keyLight.intensity;
     this.accentLight.position.set(...l.accentLight.pos); this.accentLight.color.set(l.accentLight.color);
     this.accentLight.intensity = l.accentLight.enabled ? l.accentLight.intensity : 0;
-    this.scene.fog = new THREE.Fog(l.fog.color, l.fog.near, l.fog.far);
-    this.scene.background = new THREE.Color(l.fog.color);
+    this.scene.fog = new THREE.Fog(l.fog.color, l.fog.near, l.fog.far); this.scene.background = new THREE.Color(l.fog.color);
   }
 
   applyCameraPreset(camId, cams = null) {
-    const doc = this.store.getDoc();
-    const p = (cams || doc.cameras).presets[camId];
+    const doc = this.store.getDoc(), p = (cams || doc.cameras).presets[camId];
     if (!p) return;
-    this._baseCamFov = p.fov;
-    this.camera.fov = this._computeAdaptedFov(p.fov, doc.meta.aspect);
-    this.camera.position.set(...p.pos);
-    this.controls.target.set(...p.target);
-    this.camera.updateProjectionMatrix();
-    this.controls.update();
+    this._baseCamFov = p.fov; this.camera.fov = this._computeAdaptedFov(p.fov, doc.meta.aspect);
+    this.camera.position.set(...p.pos); this.controls.target.set(...p.target);
+    this.camera.updateProjectionMatrix(); this.controls.update();
   }
 
   getCurrentCameraSnapshot() {
@@ -330,23 +286,45 @@ export class RetroSceneRenderer {
   _addObjectMesh(obj) {
     const g = this._buildArchetypeGroup(obj);
     g.userData.objectId = obj.id; g.userData.archetype = obj.archetype;
-    g.visible = obj.visible !== false;
+    g.visible = obj.archetype === 'light_source' ? true : (obj.visible !== false);
     g.position.set(...obj.transform.pos); g.rotation.set(...obj.transform.rot); g.scale.set(...obj.transform.scale);
     this.worldGroup.add(g); this.meshRegistry.set(obj.id, g);
   }
 
+  _syncLightInPlace(g, obj) {
+    const l = g.userData.lightRef, p = obj.props || {}, col = obj.material?.color || '#ffffff';
+    const active = (obj.visible !== false) && (p.enabled !== false);
+    l.color.set(col); l.intensity = active ? (p.intensity ?? 2.0) : 0;
+    if ('distance' in l) l.distance = p.distance ?? 10;
+    if ('decay' in l) l.decay = p.decay ?? 1.3;
+    if ('angle' in l) l.angle = p.angle ?? 0.55;
+    if ('penumbra' in l) l.penumbra = p.penumbra ?? 0.45;
+    const gizmo = this._lightGizmos.get(obj.id);
+    if (gizmo) {
+      gizmo.visible = this._gizmosVisible && (obj.visible !== false) && (p.showGizmo !== false);
+      gizmo.traverse((c) => { if (c.material) { c.material.color.set(active ? col : '#4a5260'); c.material.wireframe = !active || c.userData.wire; } });
+    }
+  }
+
   _updateObjectInPlace(id, obj, changed = []) {
     const ex = this.meshRegistry.get(id); if (!ex) { this._addObjectMesh(obj); return; }
-    const fast = changed.length > 0 && changed.every((f) => f.path.startsWith('transform.') || f.path === 'visible' || f.path === 'name');
-    if (fast) { ex.visible = obj.visible !== false; ex.position.set(...obj.transform.pos); ex.rotation.set(...obj.transform.rot); ex.scale.set(...obj.transform.scale); }
-    else { this._removeObjectMesh(id); this._addObjectMesh(obj); }
+    if (obj.archetype === 'light_source' && ex.userData.lightRef && !changed.some((f) => f.path === 'props.lightType')) {
+      ex.position.set(...obj.transform.pos); ex.rotation.set(...obj.transform.rot); ex.scale.set(...obj.transform.scale);
+      this._syncLightInPlace(ex, obj);
+    } else {
+      const fast = changed.length > 0 && changed.every((f) => f.path.startsWith('transform.') || f.path === 'visible' || f.path === 'name');
+      if (fast && obj.archetype !== 'light_source') {
+        ex.visible = obj.visible !== false; ex.position.set(...obj.transform.pos); ex.rotation.set(...obj.transform.rot); ex.scale.set(...obj.transform.scale);
+      } else { this._removeObjectMesh(id); this._addObjectMesh(obj); }
+    }
     if (this.selectedId === id) { this._selBox.setFromObject(this.meshRegistry.get(id)); this._selHelper.visible = true; }
   }
 
   _removeObjectMesh(id) {
-    this._particleSystems.delete(id);
+    this._particleSystems.delete(id); this._lightGizmos.delete(id);
     const g = this.meshRegistry.get(id); if (!g) return;
     this.worldGroup.remove(g);
+    if (g.userData.clonedMaterials) g.userData.clonedMaterials.forEach((m) => m.dispose());
     if (!g.userData.isModelClone) {
       g.traverse((c) => {
         if (c.geometry) c.geometry.dispose();
@@ -364,6 +342,8 @@ export class RetroSceneRenderer {
   _buildArchetypeGroup(obj) {
     const g = new THREE.Group(), m = obj.material || {}, p = obj.props || {};
     const col = m.color || '#888888', sec = m.secondaryColor || '#333333', rough = m.roughness ?? 0.8, rep = m.textureRepeat || [1, 1];
+    const emInt = m.emissiveIntensity ?? (m.emissive ? 1.0 : 0);
+    const emOpts = (m.emissive && emInt > 0) ? { emissive: m.emissive, emissiveIntensity: emInt } : {};
     const customTex = m.textureId ? this.textures.getCustomTexture(m.textureId, rep) : null;
     const customTex2 = m.secondaryTextureId ? this.textures.getCustomTexture(m.secondaryTextureId, rep) : null;
     const customMeta = m.textureId ? this.textures.getCustomMeta?.(m.textureId) : null;
@@ -371,14 +351,31 @@ export class RetroSceneRenderer {
 
     const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: o.roughness ?? rough, metalness: o.metalness ?? 0.05, ...o });
     const applyTexOpts = (fallbackMap, extra = {}) => customTex
-      ? std('#ffffff', { map: customTex, transparent: wantCutout, alphaTest: wantCutout ? 0.35 : 0, side: wantCutout ? THREE.DoubleSide : THREE.FrontSide, ...extra })
-      : (fallbackMap ? std('#ffffff', { map: fallbackMap, ...extra }) : std(col, extra));
+      ? std('#ffffff', { map: customTex, transparent: wantCutout, alphaTest: wantCutout ? 0.35 : 0, side: wantCutout ? THREE.DoubleSide : THREE.FrontSide, ...emOpts, ...extra })
+      : (fallbackMap ? std('#ffffff', { map: fallbackMap, ...emOpts, ...extra }) : std(col, { ...emOpts, ...extra }));
 
     const box = (w, h, d, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => { const k = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); k.position.set(x, y, z); k.rotation.set(rx, ry, rz); g.add(k); return k; };
     const cyl = (rt, rb, h, seg, mat, x = 0, y = 0, z = 0, rx = 0) => { const k = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat); k.position.set(x, y, z); k.rotation.x = rx; g.add(k); return k; };
     const pln = (w, h, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0) => { const k = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); k.position.set(x, y, z); k.rotation.set(rx, ry, 0); g.add(k); return k; };
 
     switch (obj.archetype) {
+      case 'light_source': {
+        const lt = p.lightType || 'point', active = (obj.visible !== false) && (p.enabled !== false);
+        const intensity = active ? (p.intensity ?? 2.0) : 0, dist = p.distance ?? 10, decay = p.decay ?? 1.3;
+        let l;
+        if (lt === 'spot') { l = new THREE.SpotLight(col, intensity, dist, p.angle ?? 0.55, p.penumbra ?? 0.45, decay); l.position.set(0, 0, 0); l.target.position.set(0, -1, 0); g.add(l, l.target); }
+        else if (lt === 'directional') { l = new THREE.DirectionalLight(col, intensity); l.position.set(0, 0, 0); l.target.position.set(0, -1, 0); g.add(l, l.target); }
+        else { l = new THREE.PointLight(col, intensity, dist, decay); g.add(l); }
+        g.userData.lightRef = l;
+        const gizmo = new THREE.Group();
+        gizmo.add(new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color: active ? col : '#4a5260', wireframe: !active })));
+        if (lt === 'spot' || lt === 'directional') {
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.26, 8), new THREE.MeshBasicMaterial({ color: active ? col : '#4a5260', wireframe: true }));
+          cone.userData.wire = true; cone.position.y = -0.2; gizmo.add(cone);
+        }
+        gizmo.visible = this._gizmosVisible && (obj.visible !== false) && (p.showGizmo !== false);
+        g.add(gizmo); this._lightGizmos.set(obj.id, gizmo); break;
+      }
       case 'room_shell': {
         const W = p.width || 5.2, H = p.height || 2.8, D = p.depth || 4.6;
         const wm = std('#ffffff', { map: customTex || this.textures.getPlasterWall(col, [3, 2]), roughness: 0.95 });
@@ -393,13 +390,13 @@ export class RetroSceneRenderer {
       case 'structure_block': {
         const W = p.width || 1, H = p.height || 1, D = p.depth || 1;
         if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, applyTexOpts(null, m.emissive ? { emissive: m.emissive, emissiveIntensity: 0.9 } : {}), 0, H / 2, 0); break;
+        box(W, H, D, applyTexOpts(null), 0, H / 2, 0); break;
       }
       case 'street_lamp': {
         const H = p.height || 4.0, hw = p.headWidth || 0.42, pm = std(col, { metalness: 0.3 });
         if (obj.contactShadow) this._addCS(g, 0.45, 0.45);
         cyl(0.06, 0.09, H, 8, pm, 0, H / 2, 0); box(0.08, 0.08, hw * 1.4, pm, 0, H - 0.04, hw * 0.55);
-        box(hw, 0.08, hw * 0.65, new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }), 0, H - 0.1, hw * 1.05); break;
+        box(hw, 0.08, hw * 0.65, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }) : std('#333333'), 0, H - 0.1, hw * 1.05); break;
       }
       case 'well_prop': {
         if (obj.contactShadow) this._addCS(g, 1.5, 1.5);
@@ -412,7 +409,7 @@ export class RetroSceneRenderer {
         break;
       }
       case 'entity_figure': {
-        const L = p.limbScale || 1.0, pose = p.pose || 'idle', bm = std(col), sm = std(sec);
+        const L = p.limbScale || 1.0, pose = p.pose || 'idle', bm = applyTexOpts(null), sm = std(sec);
         if (obj.contactShadow) this._addCS(g, 0.65, 0.65);
         box(0.15, 0.9 * L, 0.15, sm, -0.11, 0.45 * L, 0); box(0.15, 0.9 * L, 0.15, sm, 0.11, 0.45 * L, 0);
         box(0.42, 0.68 * L, 0.24, bm, 0, 1.22 * L, 0); box(0.24, 0.28, 0.24, bm, 0, 1.72 * L, 0);
@@ -435,15 +432,30 @@ export class RetroSceneRenderer {
       }
       case 'glb_model': {
         const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null;
-        if (inst) { g.userData.isModelClone = true; g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9); }
-        else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
+        if (inst) {
+          g.userData.isModelClone = true;
+          if (m.emissive && emInt > 0) {
+            const clonedMats = [];
+            inst.traverse((c) => {
+              if (c.isMesh && c.material) {
+                const arr = Array.isArray(c.material) ? c.material : [c.material];
+                const next = arr.map((mat) => {
+                  if ('emissive' in mat) { const cm = mat.clone(); cm.emissive = new THREE.Color(m.emissive); cm.emissiveIntensity = emInt; clonedMats.push(cm); return cm; }
+                  return mat;
+                });
+                c.material = Array.isArray(c.material) ? next : next[0];
+              }
+            });
+            g.userData.clonedMaterials = clonedMats;
+          }
+          g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9);
+        } else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
         break;
       }
       case 'image_plane': {
         const W = p.width || 1.0, H = p.height || (customMeta ? Number((W * (customMeta.height / customMeta.width)).toFixed(3)) : 1.0);
         if (obj.contactShadow) this._addCS(g, W, 0.35);
-        pln(W, H, customTex ? std('#ffffff', { map: customTex, transparent: wantCutout, alphaTest: wantCutout ? 0.35 : 0, side: THREE.DoubleSide, roughness: 0.9 }) : std(col, { side: THREE.DoubleSide, roughness: 0.9 }), 0, H / 2, 0);
-        break;
+        pln(W, H, applyTexOpts(null, { side: THREE.DoubleSide, roughness: 0.9 }), 0, H / 2, 0); break;
       }
       case 'door': {
         const W = p.width || 0.92, H = p.height || 2.08;
@@ -499,7 +511,7 @@ export class RetroSceneRenderer {
         if (obj.contactShadow) this._addCS(g, 0.46, 0.44);
         const pm = std(col), st = customTex || this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...');
         box(0.28, 0.05, 0.26, pm, 0, 0.025, 0); box(0.44, 0.38, 0.24, pm, 0, 0.24, 0.04); box(0.3, 0.28, 0.22, pm, 0, 0.24, -0.15);
-        pln(0.35, 0.27, p.screenOn !== false ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163); break;
+        pln(0.35, 0.27, p.screenOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163); break;
       }
       case 'pc_tower': {
         const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44;
@@ -517,36 +529,28 @@ export class RetroSceneRenderer {
       }
       case 'lava_lamp': {
         const sm = std(sec); cyl(0.04, 0.055, 0.08, 8, sm, 0, 0.04, 0);
-        cyl(0.022, 0.048, 0.21, 8, new THREE.MeshBasicMaterial({ color: m.emissive || '#ff5c26' }), 0, 0.185, 0); cyl(0.018, 0.024, 0.04, 8, sm, 0, 0.31, 0); break;
+        cyl(0.022, 0.048, 0.21, 8, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff5c26' }) : std(col), 0, 0.185, 0);
+        cyl(0.018, 0.024, 0.04, 8, sm, 0, 0.31, 0); break;
       }
       case 'desk_lamp': {
         if (obj.contactShadow) this._addCS(g, 0.2, 0.2);
         const mm = std(col, { metalness: 0.35 }); cyl(0.08, 0.09, 0.03, 10, mm, 0, 0.015, 0); box(0.025, 0.34, 0.025, mm, 0, 0.18, -0.02, 0.22);
         const sh = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.12, 10), mm); sh.position.set(0, 0.34, 0.06); sh.rotation.x = 0.55; g.add(sh);
-        const bl = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : std('#444444'));
+        const bl = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : std('#444444'));
         bl.position.set(0, 0.31, 0.07); g.add(bl); break;
       }
       case 'ceiling_fan': {
         const mm = std(col), r = p.bladeRadius || 0.68, n = p.bladeCount || 4;
         cyl(0.03, 0.03, 0.24, 8, mm, 0, -0.12, 0); cyl(0.11, 0.11, 0.08, 10, mm, 0, -0.26, 0);
-        const dm = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), p.lightOn !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffd285' }) : std('#555555'));
+        const dm = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), p.lightOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffd285' }) : std('#555555'));
         dm.position.y = -0.32; g.add(dm);
         for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; box(r, 0.015, 0.14, std('#3d2c20'), Math.cos(a) * (r * 0.52), -0.25, Math.sin(a) * (r * 0.52), 0, -a, 0); }
         break;
       }
-      case 'corkboard': {
-        const W = p.width || 0.78, H = p.height || 0.52;
-        box(W + 0.05, H + 0.05, 0.03, std(sec)); pln(W, H, applyTexOpts(this.textures.getCorkboard(col)), 0, 0, 0.017); break;
-      }
+      case 'corkboard': { const W = p.width || 0.78, H = p.height || 0.52; box(W + 0.05, H + 0.05, 0.03, std(sec)); pln(W, H, applyTexOpts(this.textures.getCorkboard(col)), 0, 0, 0.017); break; }
       case 'poster': pln(p.width || 0.56, p.height || 0.76, applyTexOpts(this.textures.getPosterTexture(p.title || obj.id, col, sec), { roughness: 0.85 })); break;
-      case 'coffee_mug': {
-        const r = p.radius || 0.045, h = p.height || 0.1;
-        cyl(r, r * 0.9, h, 10, applyTexOpts(null), 0, h / 2, 0); cyl(r * 0.82, r * 0.82, 0.01, 10, std(sec), 0, h - 0.008, 0); box(0.018, h * 0.55, 0.035, std(col), r + 0.01, h * 0.52, 0); break;
-      }
-      case 'floor_papers': {
-        const n = p.sheetCount || 4, sm = applyTexOpts(null);
-        for (let i = 0; i < n; i++) box(0.21, 0.004, 0.28, sm, (i - 1.5) * 0.08, i * 0.004 + 0.002, ((i % 2) - 0.5) * 0.09, 0, i * 0.55, 0); break;
-      }
+      case 'coffee_mug': { const r = p.radius || 0.045, h = p.height || 0.1; cyl(r, r * 0.9, h, 10, applyTexOpts(null), 0, h / 2, 0); cyl(r * 0.82, r * 0.82, 0.01, 10, std(sec), 0, h - 0.008, 0); box(0.018, h * 0.55, 0.035, std(col), r + 0.01, h * 0.52, 0); break; }
+      case 'floor_papers': { const n = p.sheetCount || 4, sm = applyTexOpts(null); for (let i = 0; i < n; i++) box(0.21, 0.004, 0.28, sm, (i - 1.5) * 0.08, i * 0.004 + 0.002, ((i % 2) - 0.5) * 0.09, 0, i * 0.55, 0); break; }
       default: box(0.4, 0.4, 0.4, applyTexOpts(null), 0, 0.2, 0);
     }
     return g;
@@ -557,8 +561,7 @@ export class RetroSceneRenderer {
       const attr = sys.points.geometry.getAttribute('position'), arr = attr.array, halfH = sys.H * 0.5;
       for (let i = 0; i < sys.count; i++) {
         let y = arr[i * 3 + 1] + sys.velocities[i] * dt;
-        if (y < -halfH) y = halfH;
-        if (y > halfH) y = -halfH;
+        if (y < -halfH) y = halfH; if (y > halfH) y = -halfH;
         arr[i * 3 + 1] = y;
       }
       attr.needsUpdate = true;
@@ -582,26 +585,19 @@ export class RetroSceneRenderer {
       this._rafId = requestAnimationFrame(loop);
       const elapsedMs = now - this._lastFrameMs;
       if (elapsedMs < (1000 / this._activeProfile.fpsCap) - 1) return;
-      const dt = Math.min(0.1, Math.max(0.016, elapsedMs / 1000));
-      this._lastFrameMs = now;
+      const dt = Math.min(0.1, Math.max(0.016, elapsedMs / 1000)); this._lastFrameMs = now;
       try {
         if (this._particleSystems.size > 0) this._stepParticles(dt);
         this.controls.update();
         this.renderer.setRenderTarget(this.renderTarget); this.renderer.clear(); this.renderer.render(this.scene, this.camera);
         this.renderer.setRenderTarget(null); this.renderer.render(this.postScene, this.postCamera);
-
         if (!this._firstFrameDone) {
-          const gl = this.renderer.getContext(), err = gl.getError();
-          this._firstFrameDone = true;
-          if (err !== gl.NO_ERROR) this.onError(new Error(`WebGL error: 0x${err.toString(16)}`));
-          else this.onFirstFrame();
+          const gl = this.renderer.getContext(), err = gl.getError(); this._firstFrameDone = true;
+          if (err !== gl.NO_ERROR) this.onError(new Error(`WebGL error: 0x${err.toString(16)}`)); else this.onFirstFrame();
         }
       } catch (err) { this._disposed = true; cancelAnimationFrame(this._rafId); this.onError(err); return; }
       this._fpsFrames++;
-      if (now - this._fpsStart >= 1000) {
-        this._measuredFps = Math.round((this._fpsFrames * 1000) / (now - this._fpsStart));
-        this._fpsFrames = 0; this._fpsStart = now;
-      }
+      if (now - this._fpsStart >= 1000) { this._measuredFps = Math.round((this._fpsFrames * 1000) / (now - this._fpsStart)); this._fpsFrames = 0; this._fpsStart = now; }
     };
     this._rafId = requestAnimationFrame(loop);
   }
@@ -612,8 +608,7 @@ export class RetroSceneRenderer {
     this._ro?.disconnect(); window.removeEventListener('resize', this._onWinResize);
     this._unsubs?.forEach((u) => u());
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
-    this._particleSystems.clear(); this.textures.disposeAll(); this.models.disposeAll();
-    this.renderTarget?.dispose(); this.postQuad?.geometry.dispose(); this.postMat?.dispose();
-    this.controls?.dispose(); this.renderer?.dispose();
+    this._particleSystems.clear(); this._lightGizmos.clear(); this.textures.disposeAll(); this.models.disposeAll();
+    this.renderTarget?.dispose(); this.postQuad?.geometry.dispose(); this.postMat?.dispose(); this.controls?.dispose(); this.renderer?.dispose();
   }
 }
