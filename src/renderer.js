@@ -43,6 +43,8 @@ const RETRO_FRAG = `
   }
 `;
 
+const EMITTER_NAME_RE = /(bulb|tube|neon|filament|led|emissive|emit)/i;
+
 export class RetroSceneRenderer {
   constructor({ container, store, onSelectObject, onContextLost, onError, onFirstFrame }) {
     this.container = container; this.store = store;
@@ -174,6 +176,10 @@ export class RetroSceneRenderer {
       const obj = this.store.getObject(id);
       gizmo.visible = this._gizmosVisible && (obj ? (obj.visible !== false && obj.props?.showGizmo !== false) : true);
     }
+  }
+
+  getModelMaterialSummary(id) {
+    return this.meshRegistry.get(id)?.userData?.glbLightingInfo || null;
   }
 
   _syncVaultAssets({ textures = {}, models = {}, removedId = null, removedModelId = null } = {}) {
@@ -339,6 +345,68 @@ export class RetroSceneRenderer {
     m.rotation.x = -Math.PI / 2; m.position.y = 0.004; g.add(m);
   }
 
+  _applyGLBSelectiveEmissive(inst, g, m, p) {
+    const matNames = new Map();
+    inst.traverse((c) => {
+      if (c.isMesh && c.material) {
+        (Array.isArray(c.material) ? c.material : [c.material]).forEach((mat) => {
+          if (!matNames.has(mat)) matNames.set(mat, new Set());
+          if (c.name) matNames.get(mat).add(c.name);
+          if (mat.name) matNames.get(mat).add(mat.name);
+        });
+      }
+    });
+
+    const uniqueCount = matNames.size, origSet = new Set(), namedSet = new Set();
+    for (const [mat, names] of matNames.entries()) {
+      const hasOrig = 'emissive' in mat && ((mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.02)) || Boolean(mat.emissiveMap));
+      if (hasOrig) origSet.add(mat);
+      else if (uniqueCount > 1 && [...names].some((nm) => EMITTER_NAME_RE.test(nm))) namedSet.add(mat);
+    }
+    // Ambiguity safeguard: if name clues match every material in a multi-material model, treat as ambiguous
+    if (namedSet.size >= uniqueCount) namedSet.clear();
+
+    const hasOrigEmissive = origSet.size > 0;
+    const isSingleCombined = uniqueCount <= 1 && !hasOrigEmissive;
+    const autoSet = hasOrigEmissive ? origSet : namedSet;
+    const mode = p.emissiveMode || 'auto', glbEmInt = m.emissiveIntensity ?? 0;
+
+    let targets = new Set();
+    if (mode !== 'off' && m.emissive && glbEmInt > 0 && !isSingleCombined) {
+      if (mode === 'all') {
+        for (const mat of matNames.keys()) if ('emissive' in mat) targets.add(mat);
+      } else {
+        targets = autoSet;
+      }
+    }
+
+    if (targets.size > 0) {
+      const clonedMap = new Map();
+      inst.traverse((c) => {
+        if (c.isMesh && c.material) {
+          const arr = Array.isArray(c.material) ? c.material : [c.material];
+          const next = arr.map((mat) => {
+            if (!targets.has(mat)) return mat;
+            if (!clonedMap.has(mat)) {
+              const cm = mat.clone();
+              cm.emissive = new THREE.Color(m.emissive);
+              cm.emissiveIntensity = glbEmInt;
+              clonedMap.set(mat, cm);
+            }
+            return clonedMap.get(mat);
+          });
+          c.material = Array.isArray(c.material) ? next : next[0];
+        }
+      });
+      g.userData.clonedMaterials = [...clonedMap.values()];
+    }
+
+    g.userData.glbLightingInfo = {
+      uniqueMaterials: uniqueCount, hasOrigEmissive, autoTargets: autoSet.size,
+      isSingleCombined, mode, appliedCount: targets.size
+    };
+  }
+
   _buildArchetypeGroup(obj) {
     const g = new THREE.Group(), m = obj.material || {}, p = obj.props || {};
     const col = m.color || '#888888', sec = m.secondaryColor || '#333333', rough = m.roughness ?? 0.8, rep = m.textureRepeat || [1, 1];
@@ -387,11 +455,7 @@ export class RetroSceneRenderer {
         box(0.04, 0.1, D, tm, -W / 2 + 0.02, 0.05, 0); box(0.04, 0.1, D, tm, W / 2 - 0.02, 0.05, 0); break;
       }
       case 'terrain_ground': pln(p.width || 18, p.depth || 18, applyTexOpts(null, { roughness: 0.94 }), 0, 0, 0, -Math.PI / 2, 0); break;
-      case 'structure_block': {
-        const W = p.width || 1, H = p.height || 1, D = p.depth || 1;
-        if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, applyTexOpts(null), 0, H / 2, 0); break;
-      }
+      case 'structure_block': { const W = p.width || 1, H = p.height || 1, D = p.depth || 1; if (obj.contactShadow) this._addCS(g, W, D); box(W, H, D, applyTexOpts(null), 0, H / 2, 0); break; }
       case 'street_lamp': {
         const H = p.height || 4.0, hw = p.headWidth || 0.42, pm = std(col, { metalness: 0.3 });
         if (obj.contactShadow) this._addCS(g, 0.45, 0.45);
@@ -399,8 +463,7 @@ export class RetroSceneRenderer {
         box(hw, 0.08, hw * 0.65, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }) : std('#333333'), 0, H - 0.1, hw * 1.05); break;
       }
       case 'well_prop': {
-        if (obj.contactShadow) this._addCS(g, 1.5, 1.5);
-        const rm = std(sec);
+        if (obj.contactShadow) this._addCS(g, 1.5, 1.5); const rm = std(sec);
         cyl(0.68, 0.72, 0.78, 12, applyTexOpts(null), 0, 0.39, 0);
         cyl(0.54, 0.54, 0.04, 12, p.roofGlow ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff3b1f' }) : std('#090b0f'), 0, 0.77, 0);
         box(0.09, 1.1, 0.09, rm, -0.58, 1.25, 0); box(0.09, 1.1, 0.09, rm, 0.58, 1.25, 0);
@@ -434,20 +497,7 @@ export class RetroSceneRenderer {
         const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null;
         if (inst) {
           g.userData.isModelClone = true;
-          if (m.emissive && emInt > 0) {
-            const clonedMats = [];
-            inst.traverse((c) => {
-              if (c.isMesh && c.material) {
-                const arr = Array.isArray(c.material) ? c.material : [c.material];
-                const next = arr.map((mat) => {
-                  if ('emissive' in mat) { const cm = mat.clone(); cm.emissive = new THREE.Color(m.emissive); cm.emissiveIntensity = emInt; clonedMats.push(cm); return cm; }
-                  return mat;
-                });
-                c.material = Array.isArray(c.material) ? next : next[0];
-              }
-            });
-            g.userData.clonedMaterials = clonedMats;
-          }
+          this._applyGLBSelectiveEmissive(inst, g, m, p);
           g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9);
         } else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
         break;
@@ -457,12 +507,7 @@ export class RetroSceneRenderer {
         if (obj.contactShadow) this._addCS(g, W, 0.35);
         pln(W, H, applyTexOpts(null, { side: THREE.DoubleSide, roughness: 0.9 }), 0, H / 2, 0); break;
       }
-      case 'door': {
-        const W = p.width || 0.92, H = p.height || 2.08;
-        box(W + 0.1, H + 0.05, 0.07, std(col), 0, (H + 0.05) / 2, 0);
-        box(W - 0.04, H - 0.02, 0.09, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0.01);
-        box(0.06, 0.06, 0.08, std(sec, { metalness: 0.4 }), W * 0.36, 0.96, 0.06); break;
-      }
+      case 'door': { const W = p.width || 0.92, H = p.height || 2.08; box(W + 0.1, H + 0.05, 0.07, std(col), 0, (H + 0.05) / 2, 0); box(W - 0.04, H - 0.02, 0.09, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0.01); box(0.06, 0.06, 0.08, std(sec, { metalness: 0.4 }), W * 0.36, 0.96, 0.06); break; }
       case 'window_blinds': {
         const W = p.width || 1.35, H = p.height || 1.15, sl = p.slatCount || 10, sm = std('#2b3038');
         box(W + 0.1, H + 0.1, 0.06, std(col), 0, H / 2, 0);
@@ -477,15 +522,13 @@ export class RetroSceneRenderer {
         box(0.03, 0.14, 0.04, hm, -0.07, 1.05, D / 2 + 0.02); box(0.03, 0.14, 0.04, hm, 0.07, 1.05, D / 2 + 0.02); break;
       }
       case 'bed': {
-        const W = p.width || 1.15, D = p.depth || 2.0, fm = std(sec);
-        if (obj.contactShadow) this._addCS(g, W, D);
+        const W = p.width || 1.15, D = p.depth || 2.0, fm = std(sec); if (obj.contactShadow) this._addCS(g, W, D);
         box(W, 0.2, D, fm, 0, 0.16, 0); box(W, 0.85, 0.08, fm, 0, 0.425, -D / 2 + 0.04);
         box(W - 0.06, 0.22, D - 0.1, std('#9ea39b'), 0, 0.36, 0.02); box(W - 0.02, 0.18, D * 0.7, applyTexOpts(null), 0, 0.4, 0.22);
         box(0.62, 0.12, 0.34, std(p.pillowColor || '#b7b9ad'), 0, 0.51, -D / 2 + 0.32, 0.14); break;
       }
       case 'nightstand': {
-        const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46, dm = std(sec);
-        if (obj.contactShadow) this._addCS(g, W, D);
+        const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46, dm = std(sec); if (obj.contactShadow) this._addCS(g, W, D);
         box(W, H, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0);
         box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.72, D / 2 + 0.008); box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.28, D / 2 + 0.008); break;
       }
@@ -496,8 +539,7 @@ export class RetroSceneRenderer {
         box(0.46, H - 0.05, D - 0.06, wm, W / 2 - 0.25, (H - 0.05) / 2, 0); box(W - 0.1, H * 0.45, 0.04, sm, 0, H * 0.55, -D / 2 + 0.04); break;
       }
       case 'desk_chair': {
-        if (obj.contactShadow) this._addCS(g, 0.58, 0.58);
-        const mm = std(sec, { metalness: 0.3 }), fm = applyTexOpts(null);
+        if (obj.contactShadow) this._addCS(g, 0.58, 0.58); const mm = std(sec, { metalness: 0.3 }), fm = applyTexOpts(null);
         cyl(0.24, 0.28, 0.06, 6, mm, 0, 0.03, 0); cyl(0.035, 0.035, 0.38, 8, mm, 0, 0.25, 0);
         box(0.48, 0.08, 0.46, fm, 0, 0.46, 0); box(0.06, 0.36, 0.05, mm, 0, 0.65, -0.23); box(0.44, 0.34, 0.07, fm, 0, 0.78, -0.22); break;
       }
@@ -514,16 +556,15 @@ export class RetroSceneRenderer {
         pln(0.35, 0.27, p.screenOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163); break;
       }
       case 'pc_tower': {
-        const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44;
-        if (obj.contactShadow) this._addCS(g, W, D);
+        const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44; if (obj.contactShadow) this._addCS(g, W, D);
         box(W, H, D, applyTexOpts(null), 0, H / 2, 0); box(W - 0.04, 0.045, 0.02, std(sec), 0, H - 0.08, D / 2 + 0.004);
         box(0.02, 0.02, 0.02, p.powerLed !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#47d15a' }) : std('#222222'), -0.05, H * 0.45, D / 2 + 0.008); break;
       }
       case 'keyboard': box(0.44, 0.025, 0.16, std(col), 0, 0.0125, 0); box(0.4, 0.016, 0.12, std(sec), 0, 0.026, 0); break;
       case 'mouse': box(0.22, 0.008, 0.2, std(sec), 0, 0.004, 0); box(0.06, 0.028, 0.1, std(col), 0, 0.02, 0.01); break;
       case 'boombox': {
-        if (obj.contactShadow) this._addCS(g, 0.38, 0.18);
-        const sm = std(sec); box(0.36, 0.17, 0.14, applyTexOpts(null), 0, 0.085, 0);
+        if (obj.contactShadow) this._addCS(g, 0.38, 0.18); const sm = std(sec);
+        box(0.36, 0.17, 0.14, applyTexOpts(null), 0, 0.085, 0);
         cyl(0.052, 0.052, 0.02, 10, sm, -0.11, 0.085, 0.068, Math.PI / 2); cyl(0.052, 0.052, 0.02, 10, sm, 0.11, 0.085, 0.068, Math.PI / 2);
         box(0.2, 0.02, 0.03, sm, 0, 0.19, 0); break;
       }
@@ -533,8 +574,8 @@ export class RetroSceneRenderer {
         cyl(0.018, 0.024, 0.04, 8, sm, 0, 0.31, 0); break;
       }
       case 'desk_lamp': {
-        if (obj.contactShadow) this._addCS(g, 0.2, 0.2);
-        const mm = std(col, { metalness: 0.35 }); cyl(0.08, 0.09, 0.03, 10, mm, 0, 0.015, 0); box(0.025, 0.34, 0.025, mm, 0, 0.18, -0.02, 0.22);
+        if (obj.contactShadow) this._addCS(g, 0.2, 0.2); const mm = std(col, { metalness: 0.35 });
+        cyl(0.08, 0.09, 0.03, 10, mm, 0, 0.015, 0); box(0.025, 0.34, 0.025, mm, 0, 0.18, -0.02, 0.22);
         const sh = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.12, 10), mm); sh.position.set(0, 0.34, 0.06); sh.rotation.x = 0.55; g.add(sh);
         const bl = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : std('#444444'));
         bl.position.set(0, 0.31, 0.07); g.add(bl); break;
