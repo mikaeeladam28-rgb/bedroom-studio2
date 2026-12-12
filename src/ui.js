@@ -1,5 +1,5 @@
 // src/ui.js
-import { ALLOWED_CATEGORIES, BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS } from './schema.js';
+import { ALLOWED_CATEGORIES, BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS, MAX_DYNAMIC_LIGHTS } from './schema.js';
 import { createStarterBedroomScene } from './bedroomPreset.js';
 import { getTemplateList, getMoodList } from './templates.js';
 import { SceneStore } from './store.js';
@@ -19,43 +19,27 @@ export async function bootStudio() {
 
   try {
     const prev = await loadBundleFromIDB();
-    if (prev.found) {
-      store.loadBundle(prev.bundle);
-      window.__bootLog(`Restored auto-saved session (${prev.savedAt})`);
-    }
-  } catch (e) {
-    window.__bootLog('IDB boot load skipped: ' + e.message);
-  }
+    if (prev.found) { store.loadBundle(prev.bundle); window.__bootLog(`Restored auto-saved session (${prev.savedAt})`); }
+  } catch (e) { window.__bootLog('IDB boot load skipped: ' + e.message); }
 
   const savePill = document.getElementById('save-pill');
   const autoSaver = attachAutoSave(store, {
     debounceMs: 250,
-    onStatus: ({ state }) => {
-      savePill.className = `pill ${state}`;
-      savePill.textContent = state === 'saved' ? 'Saved' : state === 'pending' ? 'Saving...' : 'Save Err';
-    }
+    onStatus: ({ state }) => { savePill.className = `pill ${state}`; savePill.textContent = state === 'saved' ? 'Saved' : state === 'pending' ? 'Saving...' : 'Save Err'; }
   });
 
   const toastEl = document.getElementById('toast');
-  const notify = (msg, isErr = false) => {
-    toastEl.textContent = msg;
-    toastEl.style.color = isErr ? '#ff7b72' : '#a5d6ff';
-  };
+  const notify = (msg, isErr = false) => { toastEl.textContent = msg; toastEl.style.color = isErr ? '#ff7b72' : '#a5d6ff'; };
 
-  let selectedId = null;
-  let activeTool = 'select';
+  let selectedId = null, activeTool = 'select';
 
   window.__setStage('Stage 4/5: Starting Retro 3D Renderer...');
   const renderer = new RetroSceneRenderer({
-    container: document.getElementById('viewport'),
-    store,
+    container: document.getElementById('viewport'), store,
     onSelectObject: (id) => selectUI(id, { fromCanvas: true }),
     onContextLost: (lost) => notify(lost ? 'WebGL context lost—waiting...' : 'WebGL context restored.', lost),
     onError: (err) => window.__bootFail('Renderer Error', err.message || String(err)),
-    onFirstFrame: () => {
-      window.__setStage('Stage 5/5: Active');
-      window.__bootSuccess();
-    }
+    onFirstFrame: () => { window.__setStage('Stage 5/5: Active'); window.__bootSuccess(); }
   });
 
   const hierarchyEl = document.getElementById('hierarchy-list');
@@ -67,6 +51,7 @@ export async function bootStudio() {
   const redoBtn = document.getElementById('redo-btn');
   const profBtn = document.getElementById('prof-btn');
   const aspectSel = document.getElementById('aspect-sel');
+  const lightBadge = document.getElementById('light-count-badge');
   const assetListEl = document.getElementById('asset-list');
   const modelListEl = document.getElementById('model-list');
   const vaultSummaryEl = document.getElementById('vault-summary');
@@ -74,17 +59,9 @@ export async function bootStudio() {
   const restoreMoodBtn = document.getElementById('restore-mood-btn');
 
   const tplSel = document.getElementById('tpl-sel');
-  getTemplateList().forEach((t) => {
-    const opt = document.createElement('option');
-    opt.value = t.id; opt.textContent = t.label;
-    tplSel.appendChild(opt);
-  });
+  getTemplateList().forEach((t) => { const o = document.createElement('option'); o.value = t.id; o.textContent = t.label; tplSel.appendChild(o); });
   const moodSel = document.getElementById('mood-sel');
-  getMoodList().forEach((m) => {
-    const opt = document.createElement('option');
-    opt.value = m.id; opt.textContent = m.label;
-    moodSel.appendChild(opt);
-  });
+  getMoodList().forEach((m) => { const o = document.createElement('option'); o.value = m.id; o.textContent = m.label; moodSel.appendChild(o); });
 
   document.querySelectorAll('.tab-btn').forEach((b) => {
     b.onclick = () => {
@@ -97,15 +74,12 @@ export async function bootStudio() {
     selectedId = id;
     if (!fromCanvas) renderer.selectObject(id, { notify: false });
     renderHierarchy(); renderNudgeBar(); renderInspector(true); renderAssets();
-    if (id) {
-      const o = store.getObject(id);
-      if (o) notify(`Selected: ${o.name} (${o.id})`);
-    } else notify('Selection cleared.');
+    if (id) { const o = store.getObject(id); if (o) notify(`Selected: ${o.name} (${o.id})`); }
+    else notify('Selection cleared.');
   }
 
   function renderCameras() {
-    const cams = store.getDoc().cameras;
-    camBtnsEl.innerHTML = '';
+    const cams = store.getDoc().cameras; camBtnsEl.innerHTML = '';
     Object.values(cams.presets).forEach((c) => {
       const b = document.createElement('button'); b.textContent = c.label;
       if (c.id === cams.activeId) b.classList.add('active');
@@ -115,14 +89,14 @@ export async function bootStudio() {
   }
 
   document.getElementById('save-cam-btn').onclick = () => {
-    const snap = renderer.getCurrentCameraSnapshot(), camId = `view_${Date.now().toString(36).slice(-4)}`;
-    const cnt = Object.keys(store.getDoc().cameras.presets).length + 1;
+    const snap = renderer.getCurrentCameraSnapshot(), camId = `view_${Date.now().toString(36).slice(-4)}`, cnt = Object.keys(store.getDoc().cameras.presets).length + 1;
     const res = store.applyPatch({ ops: [{ op: 'setCamera', cameraId: camId, setActive: true, camera: { id: camId, label: `View ${cnt}`, ...snap } }] }, { source: 'ui', summary: `Saved view ${camId}` });
     notify(res.ok ? `Saved camera "${camId}"` : res.errors.join('; '), !res.ok);
   };
 
   function renderHierarchy() {
     const doc = store.getDoc(), q = treeFilterEl.value.trim().toLowerCase(), groups = {};
+    if (lightBadge) lightBadge.textContent = `Lights: ${store.getDynamicLightCount()}/${MAX_DYNAMIC_LIGHTS}`;
     ALLOWED_CATEGORIES.forEach((c) => { groups[c] = []; });
     doc.objects.forEach((o) => { if (!q || o.name.toLowerCase().includes(q) || o.id.toLowerCase().includes(q)) (groups[o.category] ||= []).push(o); });
     hierarchyEl.innerHTML = '';
@@ -133,7 +107,8 @@ export async function bootStudio() {
       items.forEach((o) => {
         const row = document.createElement('div');
         row.className = `tree-it${o.id === selectedId ? ' sel' : ''}${o.visible === false ? ' hid' : ''}`;
-        row.innerHTML = `<div><div class="t-name">${o.name}</div><div class="t-id">${o.id} • ${o.archetype}</div></div>`;
+        const sub = o.archetype === 'light_source' ? `${o.props?.lightType || 'point'} light • int ${o.props?.intensity ?? 2}` : o.archetype;
+        row.innerHTML = `<div><div class="t-name">${o.name}</div><div class="t-id">${o.id} • ${sub}</div></div>`;
         const vb = document.createElement('button'); vb.className = 'vis-btn'; vb.textContent = o.visible === false ? 'Hidden' : 'Shown';
         vb.onclick = (e) => { e.stopPropagation(); store.applyPatch({ ops: [{ op: 'update', id: o.id, changes: { visible: o.visible === false } }] }, { source: 'ui', summary: `Toggle ${o.id}` }); };
         row.appendChild(vb); row.onclick = () => selectUI(o.id); hierarchyEl.appendChild(row);
@@ -147,13 +122,15 @@ export async function bootStudio() {
     const existing = new Set(store.getDoc().objects.map((o) => o.id));
     let n = 1; const genId = (prefix) => { while (existing.has(`${prefix}_${n}`)) n++; return `${prefix}_${n}`; };
     const snap = renderer.getCurrentCameraSnapshot();
-    const tx = Number(Math.max(-8, Math.min(8, snap.target[0])).toFixed(2));
-    const tz = Number(Math.max(-8, Math.min(8, snap.target[2])).toFixed(2));
+    const tx = Number(Math.max(-8, Math.min(8, snap.target[0])).toFixed(2)), tz = Number(Math.max(-8, Math.min(8, snap.target[2])).toFixed(2));
 
     const templates = {
+      light_point: { id: genId('point_light'), name: 'Point Light', category: 'lighting_prop', archetype: 'light_source', pos: [tx, 2.0, tz], mat: { color: '#ffaa55' }, cs: false, props: { lightType: 'point', intensity: 2.8, distance: 12, decay: 1.3, enabled: true, showGizmo: true } },
+      light_spot: { id: genId('spot_light'), name: 'Spot Light', category: 'lighting_prop', archetype: 'light_source', pos: [tx, 2.6, tz], mat: { color: '#9ec7ff' }, cs: false, props: { lightType: 'spot', intensity: 3.5, distance: 15, decay: 1.2, angle: 0.52, penumbra: 0.45, enabled: true, showGizmo: true } },
+      light_dir: { id: genId('dir_light'), name: 'Directional Light', category: 'lighting_prop', archetype: 'light_source', pos: [tx, 4.0, tz], mat: { color: '#ffe6bd' }, cs: false, props: { lightType: 'directional', intensity: 1.4, enabled: true, showGizmo: true } },
       structure_block: { id: genId('block'), name: 'Block / Wall', category: 'architecture', archetype: 'structure_block', pos: [tx, 0, tz], mat: { color: '#45484f', roughness: 0.88 }, cs: true, props: { width: 1.0, height: 1.2, depth: 1.0 } },
       entity_figure: { id: genId('entity'), name: 'Horror Figure', category: 'decor', archetype: 'entity_figure', pos: [tx, 0, tz], mat: { color: '#212329', secondaryColor: '#121317', emissive: '#e6f0ff', roughness: 0.9 }, cs: true, props: { pose: 'idle', glowingEyes: true, limbScale: 1.05 } },
-      street_lamp: { id: genId('lamp'), name: 'Street Lamp', category: 'lighting_prop', archetype: 'street_lamp', pos: [tx, 0, tz], mat: { color: '#242933', emissive: '#ffaa4a', roughness: 0.6 }, cs: true, props: { height: 3.6, headWidth: 0.4 } },
+      street_lamp: { id: genId('lamp'), name: 'Street Lamp', category: 'lighting_prop', archetype: 'street_lamp', pos: [tx, 0, tz], mat: { color: '#242933', emissive: '#ffaa4a', emissiveIntensity: 1.0, roughness: 0.6 }, cs: true, props: { height: 3.6, headWidth: 0.4 } },
       well_prop: { id: genId('well'), name: 'Stone Well', category: 'architecture', archetype: 'well_prop', pos: [tx, 0, tz], mat: { color: '#7d7a72', secondaryColor: '#b85c28', emissive: '#ff3b1f', roughness: 0.88 }, cs: true, props: { roofGlow: false } },
       particles_field: { id: genId('particles'), name: 'Particles Field', category: 'decor', archetype: 'particles_field', pos: [tx, 1.8, tz], mat: { color: '#9ab0cc', roughness: 1.0 }, cs: false, props: { kind: 'dust', count: 140, width: 5.0, height: 3.5, depth: 5.0 } },
       terrain_ground: { id: genId('ground'), name: 'Ground Plane', category: 'architecture', archetype: 'terrain_ground', pos: [0, 0, 0], mat: { color: '#2d3328', roughness: 0.95 }, cs: false, props: { width: 14.0, depth: 14.0 } }
@@ -170,17 +147,11 @@ export async function bootStudio() {
     const addBtn = (lbl, fn) => { const b = document.createElement('button'); b.textContent = lbl; b.onclick = fn; nudgeBarEl.appendChild(b); };
     const tag = document.createElement('span'); tag.style.cssText = 'font-size:11px; color:#79c0ff; font-family:monospace; margin-right:4px;';
     tag.textContent = `${activeTool.toUpperCase()} (${selectedId}):`; nudgeBarEl.appendChild(tag);
-    if (activeTool === 'move') {
-      [['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]], ['-0.5X', [-0.5, 0, 0]], ['+0.5X', [0.5, 0, 0]]]
-        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { posDelta: d })));
-    } else if (activeTool === 'rotate') {
+    if (activeTool === 'move') [['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]], ['-0.5X', [-0.5, 0, 0]], ['+0.5X', [0.5, 0, 0]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { posDelta: d })));
+    else if (activeTool === 'rotate') {
       const r15 = Number((Math.PI / 12).toFixed(4)), r45 = Number((Math.PI / 4).toFixed(4));
-      [['-15°Y', [0, -r15, 0]], ['+15°Y', [0, r15, 0]], ['-45°Y', [0, -r45, 0]], ['+45°Y', [0, r45, 0]], ['-15°X', [-r15, 0, 0]], ['+15°X', [r15, 0, 0]]]
-        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { rotDelta: d })));
-    } else if (activeTool === 'scale') {
-      [['-10%', [-0.1, -0.1, -0.1]], ['+10%', [0.1, 0.1, 0.1]], ['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]]]
-        .forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { scaleDelta: d })));
-    }
+      [['-15°Y', [0, -r15, 0]], ['+15°Y', [0, r15, 0]], ['-45°Y', [0, -r45, 0]], ['+45°Y', [0, r45, 0]], ['-15°X', [-r15, 0, 0]], ['+15°X', [r15, 0, 0]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { rotDelta: d })));
+    } else if (activeTool === 'scale') [['-10%', [-0.1, -0.1, -0.1]], ['+10%', [0.1, 0.1, 0.1]], ['-X', [-0.1, 0, 0]], ['+X', [0.1, 0, 0]], ['-Y', [0, -0.1, 0]], ['+Y', [0, 0.1, 0]], ['-Z', [0, 0, -0.1]], ['+Z', [0, 0, 0.1]]].forEach(([l, d]) => addBtn(l, () => store.nudgeObject(selectedId, { scaleDelta: d })));
   }
 
   document.querySelectorAll('[data-tool]').forEach((b) => {
@@ -208,17 +179,15 @@ export async function bootStudio() {
     let html = `<option value="">None (Procedural / Color)</option>`;
     const known = new Set();
     assetsList.forEach((a) => { known.add(a.id); html += `<option value="${a.id}" ${selectedTexId === a.id ? 'selected' : ''}>${a.name} (${a.width}x${a.height}${a.hasAlpha ? ' alpha' : ''})</option>`; });
-    if (selectedTexId && !known.has(selectedTexId)) html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId} (Fallback)</option>`;
+    if (selectedTexId && !known.has(selectedTexId)) html += `<option value="${selectedTexId}" selected>Missing: ${selectedTexId}</option>`;
     return html;
   }
 
   function renderInspector(force = false) {
     if (!force && inspectorEl.contains(document.activeElement)) return;
-    if (!selectedId) { inspectorEl.innerHTML = `<div class="card" style="color:#8b9bb4; font-size:12px;">Tap an object in the 3D viewport or Hierarchy to inspect and edit its properties.</div>`; return; }
+    if (!selectedId) { inspectorEl.innerHTML = `<div class="card" style="color:#8b9bb4; font-size:12px;">Tap an object or light in the viewport/Hierarchy to inspect and edit its properties.</div>`; return; }
     const obj = store.getObject(selectedId); if (!obj) { inspectorEl.innerHTML = ''; return; }
-    const assetsList = store.listTextureAssets(), modelsList = store.listModelAssets();
     const deg = (r) => Number(((r * 180) / Math.PI).toFixed(1)), rad = (d) => Number(((d * Math.PI) / 180).toFixed(4));
-    const rep = obj.material.textureRepeat || [1, 1];
     const vecRow = (title, pre, vals, step, minAttr = '') => `
       <div class="ctitle"><span>${title}</span></div>
       <div class="grid3">${['X', 'Y', 'Z'].map((ax, i) => `<div class="fld"><label>${ax}</label><input type="number" step="${step}" ${minAttr} id="${pre}${ax}" value="${vals[i]}" /></div>`).join('')}</div>`;
@@ -227,6 +196,55 @@ export async function bootStudio() {
       if (!res.ok) notify(res.errors.join('; '), true);
     };
 
+    // DEDICATED LIGHT INSPECTOR
+    if (obj.archetype === 'light_source') {
+      const p = obj.props || {}, lt = p.lightType || 'point';
+      inspectorEl.innerHTML = `
+        <div class="card">
+          <div class="ctitle"><span>Dynamic Light (${lt})</span><span style="font-family:monospace">${obj.id}</span></div>
+          <div class="row"><div class="fld"><label>Name</label><input type="text" id="ins-name" value="${obj.name.replace(/"/g, '&quot;')}" /></div></div>
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px"><input type="checkbox" id="l-en" ${p.enabled !== false ? 'checked' : ''} /> Enabled</label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-left:12px"><input type="checkbox" id="l-giz" ${p.showGizmo !== false ? 'checked' : ''} /> Show Gizmo</label>
+          </div>
+          <div class="row">
+            <div class="fld"><label>Light Type</label><select id="l-type">${[['point', 'Point Light'], ['spot', 'Spot Light'], ['directional', 'Directional Light']].map(([v, t]) => `<option value="${v}" ${lt === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+            <div class="fld"><label>Color</label><input type="color" id="ins-col" value="${obj.material.color}" /></div>
+          </div>
+          <div class="fld"><label>Intensity (${p.intensity ?? 2.0})</label><input type="range" id="l-int" min="0" max="12" step="0.2" value="${p.intensity ?? 2.0}" /></div>
+          ${lt !== 'directional' ? `
+            <div class="row">
+              <div class="fld"><label>Range (${p.distance ?? 10}m)</label><input type="range" id="l-dist" min="1" max="40" step="0.5" value="${p.distance ?? 10}" /></div>
+              <div class="fld"><label>Decay (${p.decay ?? 1.3})</label><input type="range" id="l-dec" min="0" max="3" step="0.1" value="${p.decay ?? 1.3}" /></div>
+            </div>` : ''}
+          ${lt === 'spot' ? `
+            <div class="row">
+              <div class="fld"><label>Beam Angle (${deg(p.angle ?? 0.55)}°)</label><input type="range" id="l-ang" min="10" max="85" step="1" value="${deg(p.angle ?? 0.55)}" /></div>
+              <div class="fld"><label>Soft Edge (${p.penumbra ?? 0.45})</label><input type="range" id="l-pen" min="0" max="1" step="0.05" value="${p.penumbra ?? 0.45}" /></div>
+            </div>` : ''}
+        </div>
+        <div class="card">${vecRow('Position (m)', 'ins-p', obj.transform.pos, 0.1)}${vecRow('Aim Rotation (deg)', 'ins-r', obj.transform.rot.map(deg), 5)}</div>`;
+
+      document.getElementById('ins-name').onchange = (e) => patchObj({ name: e.target.value.trim() || obj.name });
+      document.getElementById('l-en').onchange = (e) => patchObj({ props: { enabled: e.target.checked } }, `Toggle ${obj.id}`);
+      document.getElementById('l-giz').onchange = (e) => patchObj({ props: { showGizmo: e.target.checked } });
+      document.getElementById('l-type').onchange = (e) => patchObj({ props: { lightType: e.target.value } }, `Type ${obj.id}`);
+      document.getElementById('ins-col').onchange = (e) => patchObj({ material: { color: e.target.value } });
+      document.getElementById('l-int').onchange = (e) => patchObj({ props: { intensity: parseFloat(e.target.value) } });
+      document.getElementById('l-dist')?.addEventListener('change', (e) => patchObj({ props: { distance: parseFloat(e.target.value) } }));
+      document.getElementById('l-dec')?.addEventListener('change', (e) => patchObj({ props: { decay: parseFloat(e.target.value) } }));
+      document.getElementById('l-ang')?.addEventListener('change', (e) => patchObj({ props: { angle: rad(parseFloat(e.target.value)) } }));
+      document.getElementById('l-pen')?.addEventListener('change', (e) => patchObj({ props: { penumbra: parseFloat(e.target.value) } }));
+      const bindLVec = (pre, field, conv = (v) => v) => ['X', 'Y', 'Z'].forEach((ax, _, arr) => {
+        document.getElementById(`${pre}${ax}`).onchange = () => patchObj({ transform: { [field]: arr.map((k) => conv(parseFloat(document.getElementById(`${pre}${k}`).value) || 0)) } });
+      });
+      bindLVec('ins-p', 'pos'); bindLVec('ins-r', 'rot', rad);
+      return;
+    }
+
+    // STANDARD OBJECT + EMISSIVE INSPECTOR
+    const assetsList = store.listTextureAssets(), modelsList = store.listModelAssets(), rep = obj.material.textureRepeat || [1, 1];
+    const emInt = obj.material.emissiveIntensity ?? (obj.material.emissive ? 1.0 : 0);
     inspectorEl.innerHTML = `
       <div class="card">
         <div class="ctitle"><span>Identity (${obj.archetype})</span><span style="font-family:monospace">${obj.id}</span></div>
@@ -238,7 +256,7 @@ export async function bootStudio() {
       </div>
       <div class="card">${vecRow('Position (m)', 'ins-p', obj.transform.pos, 0.05)}${vecRow('Rotation (deg)', 'ins-r', obj.transform.rot.map(deg), 5)}${vecRow('Scale', 'ins-s', obj.transform.scale, 0.05, 'min="0.05"')}</div>
       <div class="card">
-        <div class="ctitle"><span>Appearance, Texture &amp; Material</span></div>
+        <div class="ctitle"><span>Surface, Texture &amp; Emissive Glow</span></div>
         <div class="row"><div class="fld"><label>${obj.archetype === 'room_shell' ? 'Wall Texture' : 'Custom Texture'}</label><select id="ins-tex">${buildTextureOptionsHtml(obj.material.textureId, assetsList)}</select></div></div>
         ${obj.archetype === 'room_shell' ? `<div class="row"><div class="fld"><label>Floor Texture</label><select id="ins-tex2">${buildTextureOptionsHtml(obj.material.secondaryTextureId, assetsList)}</select></div></div>` : ''}
         <div class="row">
@@ -249,10 +267,13 @@ export async function bootStudio() {
         <div class="grid3">
           <div class="fld"><label>Primary</label><input type="color" id="ins-col" value="${obj.material.color}" /></div>
           ${obj.material.secondaryColor ? `<div class="fld"><label>Secondary</label><input type="color" id="ins-sec" value="${obj.material.secondaryColor}" /></div>` : ''}
-          ${obj.material.emissive ? `<div class="fld"><label>Emissive</label><input type="color" id="ins-em" value="${obj.material.emissive}" /></div>` : ''}
+          <div class="fld"><label>Emissive</label><input type="color" id="ins-em" value="${obj.material.emissive || '#ffffff'}" /></div>
         </div>
-        <div class="fld"><label>Roughness (${obj.material.roughness ?? 0.8})</label><input type="range" id="ins-rough" min="0" max="1" step="0.05" value="${obj.material.roughness ?? 0.8}" /></div>
-        <div id="ins-props" class="row" style="margin-top:8px"></div>
+        <div class="row">
+          <div class="fld"><label>Emissive Glow (${emInt})</label><input type="range" id="ins-em-int" min="0" max="5" step="0.1" value="${emInt}" /></div>
+          <div class="fld"><label>Roughness (${obj.material.roughness ?? 0.8})</label><input type="range" id="ins-rough" min="0" max="1" step="0.05" value="${obj.material.roughness ?? 0.8}" /></div>
+        </div>
+        <div id="ins-props" class="row" style="margin-top:6px"></div>
       </div>`;
 
     document.getElementById('ins-name').onchange = (e) => patchObj({ name: e.target.value.trim() || obj.name }, `Rename ${obj.id}`);
@@ -271,7 +292,8 @@ export async function bootStudio() {
 
     document.getElementById('ins-col').onchange = (e) => patchObj({ material: { color: e.target.value } });
     document.getElementById('ins-sec')?.addEventListener('change', (e) => patchObj({ material: { secondaryColor: e.target.value } }));
-    document.getElementById('ins-em')?.addEventListener('change', (e) => patchObj({ material: { emissive: e.target.value } }));
+    document.getElementById('ins-em').onchange = (e) => patchObj({ material: { emissive: e.target.value, emissiveIntensity: Math.max(0.5, parseFloat(document.getElementById('ins-em-int').value) || 1) } });
+    document.getElementById('ins-em-int').onchange = (e) => patchObj({ material: { emissive: document.getElementById('ins-em').value, emissiveIntensity: parseFloat(e.target.value) } });
     document.getElementById('ins-rough').onchange = (e) => patchObj({ material: { roughness: parseFloat(e.target.value) } });
 
     const pw = document.getElementById('ins-props');
@@ -290,7 +312,6 @@ export async function bootStudio() {
       f.innerHTML = `<label>${label}</label><select>${opts.map(([v, t]) => `<option value="${v}" ${obj.props?.[k] === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
       f.querySelector('select').onchange = (e) => patchObj({ props: { [k]: e.target.value } }); pw.appendChild(f);
     };
-
     ['screenOn', 'isOn', 'lightOn', 'powerLed'].forEach((k) => { if (k in (obj.props || {})) addCheck(k); });
     if ('screenText' in (obj.props || {})) {
       const f = document.createElement('div'); f.className = 'fld';
@@ -347,7 +368,7 @@ export async function bootStudio() {
       const btns = document.createElement('div'); btns.className = 'grp';
       const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Plane'; sp.onclick = () => spawnImagePlaneFromAsset(a);
       const ap = document.createElement('button'); ap.textContent = 'Apply'; ap.disabled = !selectedId;
-      ap.onclick = () => { const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id}` }); notify(r.ok ? `Applied ${a.id} to ${selectedId}` : r.errors.join('; '), !r.ok); };
+      ap.onclick = () => { const r = store.applyPatch({ ops: [{ op: 'update', id: selectedId, changes: { material: { textureId: a.id } } }] }, { source: 'ui', summary: `Apply ${a.id}` }); notify(r.ok ? `Applied ${a.id}` : r.errors.join('; '), !r.ok); };
       const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeTextureAsset(a.id); notify(`Removed texture ${a.id}.`); };
       btns.append(sp, ap, dl); card.appendChild(btns); assetListEl.appendChild(card);
     });
@@ -357,7 +378,7 @@ export async function bootStudio() {
     modelListEl.innerHTML = mdlList.length ? '' : '<div style="font-size:11px; color:#8b9bb4;">No .glb models imported yet.</div>';
     mdlList.forEach((m) => {
       const card = document.createElement('div'); card.className = 'asset-it';
-      card.innerHTML = `<div style="flex:1;min-width:0;"><div class="t-name">${m.name}</div><div class="t-id">${m.id} • ${m.triangles.toLocaleString()} tris • ${m.nodes} nodes</div></div>`;
+      card.innerHTML = `<div style="flex:1;min-width:0;"><div class="t-name">${m.name}</div><div class="t-id">${m.id} • ${m.triangles.toLocaleString()} tris</div></div>`;
       const btns = document.createElement('div'); btns.className = 'grp';
       const sp = document.createElement('button'); sp.className = 'good'; sp.textContent = '+ Spawn'; sp.onclick = () => spawnModelFromAsset(m);
       const dl = document.createElement('button'); dl.className = 'danger'; dl.textContent = 'Del'; dl.onclick = () => { store.removeModelAsset(m.id); notify(`Removed model ${m.id}.`); };
@@ -387,8 +408,7 @@ export async function bootStudio() {
 
   document.getElementById('load-tpl-btn').onclick = () => {
     const res = store.loadTemplateScene(tplSel.value);
-    if (res.ok) { selectedId = null; notify('Loaded template (previous scene auto-saved to Snapshots).'); }
-    else notify(res.errors.join('; '), true);
+    if (res.ok) { selectedId = null; notify('Loaded template (auto-saved snapshot).'); } else notify(res.errors.join('; '), true);
   };
   document.getElementById('apply-mood-btn').onclick = () => {
     const res = store.applyMoodPreset(moodSel.value);
@@ -442,17 +462,17 @@ export async function bootStudio() {
   function renderHistory() {
     const h = store.getHistoryState();
     undoBtn.disabled = !h.canUndo; redoBtn.disabled = !h.canRedo;
-    undoBtn.textContent = h.undoCount ? `Undo(${h.undoCount})` : 'Undo';
-    redoBtn.textContent = h.redoCount ? `Redo(${h.redoCount})` : 'Redo';
+    undoBtn.textContent = h.undoCount ? `Undo(${h.undoCount})` : 'Undo'; redoBtn.textContent = h.redoCount ? `Redo(${h.redoCount})` : 'Redo';
   }
   function renderProfileBtn() { profBtn.textContent = store.getDoc().renderProfile === 'performance' ? 'Perf' : 'Bal'; }
-  function renderAspectSel() { aspectSel.value = store.getDoc().meta.aspect || '4:3'; }
+  function renderAspectSel() { if (aspectSel) aspectSel.value = store.getDoc().meta.aspect || '4:3'; }
 
-  aspectSel.onchange = (e) => {
-    const res = store.applyPatch({ ops: [{ op: 'setAspect', aspect: e.target.value }] }, { source: 'ui', summary: `Aspect -> ${e.target.value}` });
-    notify(res.ok ? `Frame aspect set to ${e.target.value}` : res.errors.join('; '), !res.ok);
-  };
-
+  if (aspectSel) {
+    aspectSel.onchange = (e) => {
+      const res = store.applyPatch({ ops: [{ op: 'setAspect', aspect: e.target.value }] }, { source: 'ui', summary: `Aspect -> ${e.target.value}` });
+      notify(res.ok ? `Frame aspect set to ${e.target.value}` : res.errors.join('; '), !res.ok);
+    };
+  }
   undoBtn.onclick = () => { if (store.undo().ok) notify('Undid last change.'); };
   redoBtn.onclick = () => { if (store.redo().ok) notify('Redid change.'); };
   profBtn.onclick = () => {
@@ -461,7 +481,9 @@ export async function bootStudio() {
   };
   document.getElementById('full-btn').onclick = (e) => {
     const app = document.getElementById('app'); app.classList.toggle('full-view');
-    e.target.classList.toggle('active', app.classList.contains('full-view'));
+    const isFull = app.classList.contains('full-view');
+    e.target.classList.toggle('active', isFull);
+    renderer.setEditorGizmosVisible(!isFull);
   };
 
   document.getElementById('force-save-btn').onclick = async () => { const r = await autoSaver.forceSaveNow(); notify(r.ok ? 'Saved to IndexedDB.' : r.error, !r.ok); };
@@ -489,9 +511,8 @@ export async function bootStudio() {
   };
 
   const syncAll = () => {
-    renderCameras(); renderHierarchy(); renderNudgeBar();
-    renderInspector(); renderAssets(); renderLightingPanel();
-    renderSnapshots(); renderHistory(); renderProfileBtn(); renderAspectSel();
+    renderCameras(); renderHierarchy(); renderNudgeBar(); renderInspector();
+    renderAssets(); renderLightingPanel(); renderSnapshots(); renderHistory(); renderProfileBtn(); renderAspectSel();
   };
   ['object:added', 'object:updated', 'object:removed'].forEach((e) => store.on(e, () => { renderHierarchy(); renderNudgeBar(); renderInspector(); }));
   store.on('assets:changed', () => { renderAssets(); renderInspector(); });
@@ -540,8 +561,23 @@ export async function bootStudio() {
     ts.applyPatch({ ops: [{ op: 'setAspect', aspect: '1:1' }] });
     ts.undo();
     chk('13. Aspect ratio switching (9:16 / 16:9 / 1:1) & Undo', ts.getDoc().meta.aspect === '16:9');
+
+    // Dynamic Lighting & Emissive checks
+    let addedLights = true;
+    for (let i = 1; i <= MAX_DYNAMIC_LIGHTS; i++) {
+      const r = ts.applyPatch({ ops: [{ op: 'add', object: { id: `dl_${i}`, name: `L${i}`, category: 'lighting_prop', archetype: 'light_source', transform: { pos: [0, 2, 0], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#ffaa44' }, contactShadow: false, visible: true, props: { lightType: i === 2 ? 'spot' : i === 3 ? 'directional' : 'point', intensity: 2.5, distance: 10, enabled: true } } }] });
+      if (!r.ok) addedLights = false;
+    }
+    const overCap = ts.applyPatch({ ops: [{ op: 'add', object: { id: 'dl_over', name: 'Over', category: 'lighting_prop', archetype: 'light_source', transform: { pos: [0, 2, 0], rot: [0, 0, 0], scale: [1, 1, 1] }, material: { color: '#ffffff' }, contactShadow: false, visible: true, props: { lightType: 'point', intensity: 1 } } }] });
+    const updSpot = ts.applyPatch({ ops: [{ op: 'update', id: 'dl_2', changes: { props: { enabled: false, angle: 0.4 } } }] });
+    ts.undo();
+    chk('14. Dynamic light spawn, 5-light cap, spot edit & Undo', addedLights && !overCap.ok && updSpot.ok && ts.getObject('dl_2').props.enabled === true);
+
+    const emUpd = ts.applyPatch({ ops: [{ op: 'update', id: 'hall_wall_l', changes: { material: { emissive: '#ff4422', emissiveIntensity: 1.8 } } }] });
+    chk('15. Emissive color & intensity update', emUpd.ok && ts.getObject('hall_wall_l').material.emissiveIntensity === 1.8);
+
     logs.forEach((l) => window.__bootLog(l));
-    notify('Self-test complete (13/13)—see Diag panel.');
+    notify('Self-test complete (15/15)—see Diag panel.');
   };
 
   setInterval(() => {
