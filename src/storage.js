@@ -1,5 +1,8 @@
 // src/storage.js
-import { ALLOWED_ARCHETYPES, ALLOWED_LIGHT_TYPES, ALLOWED_PATCH_OPS, MAX_DYNAMIC_LIGHTS, validateProjectBundle } from './schema.js';
+import {
+  ALLOWED_ARCHETYPES, ALLOWED_LIGHT_TYPES, ALLOWED_PATCH_OPS,
+  ALLOWED_SFX_NAMES, ALLOWED_TRACK_TYPES, MAX_DYNAMIC_LIGHTS, validateProjectBundle
+} from './schema.js';
 
 const DB_NAME = 'ps1_scene_studio_db', DB_VER = 1, OS_NAME = 'project_bundles', DEF_KEY = 'active_project_v1';
 
@@ -63,7 +66,7 @@ export function attachAutoSave(store, { storageKey = DEF_KEY, debounceMs = 250, 
     catch (err) { onStatus?.({ state: 'error', detail: err.message }); return { ok: false, error: err.message }; }
   };
   const sched = () => { dirty = true; onStatus?.({ state: 'pending' }); if (tid) clearTimeout(tid); tid = setTimeout(flush, debounceMs); };
-  const evs = ['object:added', 'object:updated', 'object:removed', 'lighting:changed', 'camera:changed', 'profile:changed', 'aspect:changed', 'snapshots:changed', 'assets:changed', 'scene:loaded'];
+  const evs = ['object:added', 'object:updated', 'object:removed', 'lighting:changed', 'camera:changed', 'profile:changed', 'aspect:changed', 'timeline:changed', 'snapshots:changed', 'assets:changed', 'scene:loaded'];
   const unsubs = evs.map((e) => store.on(e, sched));
   const onVis = () => { if (document.visibilityState === 'hidden') flush(); };
   document.addEventListener('visibilitychange', onVis); window.addEventListener('pagehide', flush);
@@ -89,11 +92,13 @@ export async function restoreProjectBackupFile(file, store, key = DEF_KEY) {
   try { await saveBundleToIDB(store.exportBundle(), key); } catch (_) {}
   return {
     ok: true, objectCount: parsed.activeScene.objects.length, snapshotCount: parsed.snapshots.length,
-    textureCount: Object.keys(parsed.assets?.textures || {}).length, modelCount: Object.keys(parsed.assets?.models || {}).length
+    textureCount: Object.keys(parsed.assets?.textures || {}).length,
+    modelCount: Object.keys(parsed.assets?.models || {}).length,
+    audioCount: Object.keys(parsed.assets?.audio || {}).length
   };
 }
 
-export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = []) {
+export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = [], audioAssets = []) {
   const fmt = (a) => `[${a.map((n) => Number(n.toFixed(3))).join(', ')}]`;
   const lightCount = doc.objects.filter((o) => o.archetype === 'light_source').length;
   const lines = [
@@ -107,19 +112,18 @@ export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets 
   doc.objects.forEach((o) => {
     const tex = o.material.textureId ? ` tex=${o.material.textureId}` : '';
     const mdl = o.props?.modelId ? ` model=${o.props.modelId}` : '';
-    const em = o.material.emissive && (o.material.emissiveIntensity ?? 0) > 0 ? ` em=${o.material.emissive}(${o.material.emissiveIntensity})` : '';
-    const lt = o.archetype === 'light_source' ? ` light=${o.props.lightType}(int=${o.props.intensity ?? 2},dist=${o.props.distance ?? 10},on=${o.props.enabled !== false})` : '';
-    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${em}${tex}${mdl}${lt}`);
+    const lt = o.archetype === 'light_source' ? ` light=${o.props.lightType}(int=${o.props.intensity ?? 2})` : '';
+    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${mdl}${lt}`);
   });
-  if (textureAssets.length) {
-    lines.push(`Custom Textures (${textureAssets.length}):`);
-    textureAssets.forEach((t) => lines.push(`  - ${t.id} ("${t.name}") [${t.width}x${t.height} ${t.mode}${t.hasAlpha ? ' alpha' : ''}]`));
+  if (doc.timeline?.tracks?.length) {
+    lines.push(`Timeline (duration=${doc.timeline.duration}s, tracks=${doc.timeline.tracks.length}):`);
+    doc.timeline.tracks.forEach((tr) => lines.push(`  - ${tr.id} [${tr.type}] @ ${tr.t !== undefined ? tr.t : `${tr.t0}..${tr.t1}`}s`));
   }
-  if (modelAssets.length) {
-    lines.push(`Custom GLB Models (${modelAssets.length}):`);
-    modelAssets.forEach((m) => lines.push(`  - ${m.id} ("${m.name}") [${m.triangles} tris]`));
-  }
+  if (textureAssets.length) lines.push(`Custom Textures: ${textureAssets.map((t) => t.id).join(', ')}`);
+  if (modelAssets.length) lines.push(`Custom GLBs: ${modelAssets.map((m) => m.id).join(', ')}`);
+  if (audioAssets.length) lines.push(`Custom Audio: ${audioAssets.map((a) => `${a.id}("${a.name}")`).join(', ')}`);
   if (snaps.length) lines.push(`Snapshots (${snaps.length}): ${snaps.map((s) => `"${s.name}"`).join(', ')}`);
+  lines.push(`Built-in SFX: ${ALLOWED_SFX_NAMES.join(', ')} | Track Types: ${ALLOWED_TRACK_TYPES.join(', ')}`);
   lines.push(`Allowed Ops: ${ALLOWED_PATCH_OPS.join(', ')} | Light Types: ${ALLOWED_LIGHT_TYPES.join(', ')} | Archetypes: ${ALLOWED_ARCHETYPES.join(', ')} | === END ===`);
   return lines.join('\n');
 }
