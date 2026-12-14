@@ -55,7 +55,8 @@ export class RetroSceneRenderer {
 
     this.textures = new RetroTextureLibrary(); this.models = new RetroModelLibrary();
     this.meshRegistry = new Map(); this._particleSystems = new Map(); this._lightGizmos = new Map();
-    this._gizmosVisible = true; this.selectedId = null;
+    this._overriddenIds = new Set(); this._gizmosVisible = true; this._timelineCameraActive = false;
+    this.selectedId = null;
 
     this._disposed = false; this._rafId = null; this._resizeRaf = null; this._firstFrameDone = false;
     this._lastFrameMs = 0; this._fpsFrames = 0; this._fpsStart = performance.now();
@@ -178,8 +179,67 @@ export class RetroSceneRenderer {
     }
   }
 
-  getModelMaterialSummary(id) {
-    return this.meshRegistry.get(id)?.userData?.glbLightingInfo || null;
+  getModelMaterialSummary(id) { return this.meshRegistry.get(id)?.userData?.glbLightingInfo || null; }
+
+  // Non-destructive timeline frame application
+  applyTimelineFrame(frameState) {
+    if (!frameState) return;
+    this._selHelper.visible = false;
+    const doc = this.store.getDoc(), aspectKey = ASPECT_FACTORS[doc.meta.aspect] ? doc.meta.aspect : '4:3';
+
+    if (frameState.camera) {
+      this._timelineCameraActive = true;
+      this.camera.fov = this._computeAdaptedFov(frameState.camera.fov, aspectKey);
+      this.camera.position.set(...frameState.camera.pos);
+      this.camera.lookAt(...frameState.camera.target);
+      this.camera.updateProjectionMatrix();
+    }
+    if (frameState.lighting) this._applyLighting(frameState.lighting);
+
+    // Revert any previously overridden objects no longer overridden at t
+    for (const id of [...this._overriddenIds]) {
+      if (!frameState.objectOverrides.has(id)) {
+        const base = this.store.getObject(id), g = this.meshRegistry.get(id);
+        if (base && g) {
+          g.position.set(...base.transform.pos); g.rotation.set(...base.transform.rot); g.scale.set(...base.transform.scale);
+          if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base);
+          else g.visible = base.visible !== false;
+        }
+        this._overriddenIds.delete(id);
+      }
+    }
+
+    for (const [id, ov] of frameState.objectOverrides.entries()) {
+      const g = this.meshRegistry.get(id); if (!g) continue;
+      g.position.set(...ov.pos); g.rotation.set(...ov.rot); g.scale.set(...ov.scale);
+      if (g.userData.archetype === 'light_source' && g.userData.lightRef) {
+        const base = this.store.getObject(id);
+        if (base) this._syncLightInPlace(g, { ...base, visible: ov.visible, material: { ...base.material, color: ov.color || base.material.color }, props: ov.lightProps || base.props });
+      } else {
+        g.visible = ov.visible;
+      }
+      this._overriddenIds.add(id);
+    }
+  }
+
+  clearTimelinePreview() {
+    this._timelineCameraActive = false;
+    const doc = this.store.getDoc();
+    for (const id of [...this._overriddenIds]) {
+      const base = this.store.getObject(id), g = this.meshRegistry.get(id);
+      if (base && g) {
+        g.position.set(...base.transform.pos); g.rotation.set(...base.transform.rot); g.scale.set(...base.transform.scale);
+        if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base);
+        else g.visible = base.visible !== false;
+      }
+    }
+    this._overriddenIds.clear();
+    this._applyLighting(doc.lighting);
+    this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
+    if (this.selectedId && this.meshRegistry.has(this.selectedId)) {
+      this._selBox.setFromObject(this.meshRegistry.get(this.selectedId));
+      this._selHelper.visible = true;
+    }
   }
 
   _syncVaultAssets({ textures = {}, models = {}, removedId = null, removedModelId = null } = {}) {
@@ -231,7 +291,9 @@ export class RetroSceneRenderer {
   _bindTouchInteraction() {
     const dom = this.renderer.domElement; let dx = 0, dy = 0, dt = 0;
     dom.addEventListener('pointerdown', (e) => { dx = e.clientX; dy = e.clientY; dt = performance.now(); });
-    dom.addEventListener('pointerup', (e) => { if (Math.hypot(e.clientX - dx, e.clientY - dy) < 8 && performance.now() - dt < 320) this._raycastAt(e.clientX, e.clientY); });
+    dom.addEventListener('pointerup', (e) => {
+      if (!this._timelineCameraActive && Math.hypot(e.clientX - dx, e.clientY - dy) < 8 && performance.now() - dt < 320) this._raycastAt(e.clientX, e.clientY);
+    });
   }
 
   _raycastAt(cx, cy) {
@@ -255,7 +317,7 @@ export class RetroSceneRenderer {
   }
 
   loadFullScene(doc) {
-    this._rebuildCount++;
+    this._rebuildCount++; this._timelineCameraActive = false; this._overriddenIds.clear();
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
     this._particleSystems.clear(); this._lightGizmos.clear();
     doc.objects.forEach((o) => this._addObjectMesh(o));
@@ -327,7 +389,7 @@ export class RetroSceneRenderer {
   }
 
   _removeObjectMesh(id) {
-    this._particleSystems.delete(id); this._lightGizmos.delete(id);
+    this._particleSystems.delete(id); this._lightGizmos.delete(id); this._overriddenIds.delete(id);
     const g = this.meshRegistry.get(id); if (!g) return;
     this.worldGroup.remove(g);
     if (g.userData.clonedMaterials) g.userData.clonedMaterials.forEach((m) => m.dispose());
@@ -351,35 +413,25 @@ export class RetroSceneRenderer {
       if (c.isMesh && c.material) {
         (Array.isArray(c.material) ? c.material : [c.material]).forEach((mat) => {
           if (!matNames.has(mat)) matNames.set(mat, new Set());
-          if (c.name) matNames.get(mat).add(c.name);
-          if (mat.name) matNames.get(mat).add(mat.name);
+          if (c.name) matNames.get(mat).add(c.name); if (mat.name) matNames.get(mat).add(mat.name);
         });
       }
     });
-
     const uniqueCount = matNames.size, origSet = new Set(), namedSet = new Set();
     for (const [mat, names] of matNames.entries()) {
       const hasOrig = 'emissive' in mat && ((mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.02)) || Boolean(mat.emissiveMap));
       if (hasOrig) origSet.add(mat);
       else if (uniqueCount > 1 && [...names].some((nm) => EMITTER_NAME_RE.test(nm))) namedSet.add(mat);
     }
-    // Ambiguity safeguard: if name clues match every material in a multi-material model, treat as ambiguous
     if (namedSet.size >= uniqueCount) namedSet.clear();
-
-    const hasOrigEmissive = origSet.size > 0;
-    const isSingleCombined = uniqueCount <= 1 && !hasOrigEmissive;
-    const autoSet = hasOrigEmissive ? origSet : namedSet;
-    const mode = p.emissiveMode || 'auto', glbEmInt = m.emissiveIntensity ?? 0;
+    const hasOrigEmissive = origSet.size > 0, isSingleCombined = uniqueCount <= 1 && !hasOrigEmissive;
+    const autoSet = hasOrigEmissive ? origSet : namedSet, mode = p.emissiveMode || 'auto', glbEmInt = m.emissiveIntensity ?? 0;
 
     let targets = new Set();
     if (mode !== 'off' && m.emissive && glbEmInt > 0 && !isSingleCombined) {
-      if (mode === 'all') {
-        for (const mat of matNames.keys()) if ('emissive' in mat) targets.add(mat);
-      } else {
-        targets = autoSet;
-      }
+      if (mode === 'all') { for (const mat of matNames.keys()) if ('emissive' in mat) targets.add(mat); }
+      else targets = autoSet;
     }
-
     if (targets.size > 0) {
       const clonedMap = new Map();
       inst.traverse((c) => {
@@ -387,12 +439,7 @@ export class RetroSceneRenderer {
           const arr = Array.isArray(c.material) ? c.material : [c.material];
           const next = arr.map((mat) => {
             if (!targets.has(mat)) return mat;
-            if (!clonedMap.has(mat)) {
-              const cm = mat.clone();
-              cm.emissive = new THREE.Color(m.emissive);
-              cm.emissiveIntensity = glbEmInt;
-              clonedMap.set(mat, cm);
-            }
+            if (!clonedMap.has(mat)) { const cm = mat.clone(); cm.emissive = new THREE.Color(m.emissive); cm.emissiveIntensity = glbEmInt; clonedMap.set(mat, cm); }
             return clonedMap.get(mat);
           });
           c.material = Array.isArray(c.material) ? next : next[0];
@@ -400,11 +447,7 @@ export class RetroSceneRenderer {
       });
       g.userData.clonedMaterials = [...clonedMap.values()];
     }
-
-    g.userData.glbLightingInfo = {
-      uniqueMaterials: uniqueCount, hasOrigEmissive, autoTargets: autoSet.size,
-      isSingleCombined, mode, appliedCount: targets.size
-    };
+    g.userData.glbLightingInfo = { uniqueMaterials: uniqueCount, hasOrigEmissive, autoTargets: autoSet.size, isSingleCombined, mode, appliedCount: targets.size };
   }
 
   _buildArchetypeGroup(obj) {
@@ -496,8 +539,7 @@ export class RetroSceneRenderer {
       case 'glb_model': {
         const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null;
         if (inst) {
-          g.userData.isModelClone = true;
-          this._applyGLBSelectiveEmissive(inst, g, m, p);
+          g.userData.isModelClone = true; this._applyGLBSelectiveEmissive(inst, g, m, p);
           g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9);
         } else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
         break;
@@ -629,7 +671,7 @@ export class RetroSceneRenderer {
       const dt = Math.min(0.1, Math.max(0.016, elapsedMs / 1000)); this._lastFrameMs = now;
       try {
         if (this._particleSystems.size > 0) this._stepParticles(dt);
-        this.controls.update();
+        if (!this._timelineCameraActive) this.controls.update();
         this.renderer.setRenderTarget(this.renderTarget); this.renderer.clear(); this.renderer.render(this.scene, this.camera);
         this.renderer.setRenderTarget(null); this.renderer.render(this.postScene, this.postCamera);
         if (!this._firstFrameDone) {
@@ -649,7 +691,8 @@ export class RetroSceneRenderer {
     this._ro?.disconnect(); window.removeEventListener('resize', this._onWinResize);
     this._unsubs?.forEach((u) => u());
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
-    this._particleSystems.clear(); this._lightGizmos.clear(); this.textures.disposeAll(); this.models.disposeAll();
+    this._particleSystems.clear(); this._lightGizmos.clear(); this._overriddenIds.clear();
+    this.textures.disposeAll(); this.models.disposeAll();
     this.renderTarget?.dispose(); this.postQuad?.geometry.dispose(); this.postMat?.dispose(); this.controls?.dispose(); this.renderer?.dispose();
   }
 }
