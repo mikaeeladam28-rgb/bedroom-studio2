@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>PS1 Scene Studio — Dynamic Lighting</title>
+  <title>PS1 Scene Studio — Milestone 3</title>
   <style>
     :root { --bg:#07090e; --p1:#10151f; --p2:#161d2b; --bd:#263247; --tx:#e6edf3; --mu:#8b9bb4; --ac:#2f81f7; --ok:#2ea043; --wn:#d29922; --er:#f85149; }
     * { box-sizing:border-box; margin:0; padding:0; }
@@ -19,20 +19,32 @@
     #diag-panel { padding:8px 10px; margin:6px 8px 0; border-radius:6px; background:#131924; border:1px solid #2e3b52; font-family:monospace; font-size:11px; line-height:1.4; max-height:30dvh; overflow-y:auto; flex-shrink:0; }
     #diag-panel.ok { border-color:var(--ok); background:rgba(46,160,67,0.12); }
     #diag-panel.error { border-color:var(--er); background:rgba(248,81,73,0.16); color:#ffb4ae; }
-    #diag-panel.hidden { display:none; }
+    .hidden { display:none !important; }
     #workspace { flex:1; min-height:0; display:flex; flex-direction:column; }
     #stage-col { display:flex; flex-direction:column; flex:0 0 auto; background:#040609; border-bottom:1px solid var(--bd); }
-    #stage-wrap { display:flex; align-items:center; justify-content:center; padding:6px; height:36dvh; min-height:185px; overflow:hidden; }
+    #stage-wrap { position:relative; display:flex; align-items:center; justify-content:center; padding:6px; height:34dvh; min-height:175px; overflow:hidden; }
     #app.full-view #stage-col { flex:1; border-bottom:none; }
     #app.full-view #stage-wrap { height:100%; }
     #app.full-view #studio-dock { display:none; }
-    #viewport { background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; flex-shrink:0; }
-    #cam-bar, #tool-bar, #nudge-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--p1); border-top:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
+    #app.record-mode #topbar, #app.record-mode #diag-panel, #app.record-mode #cam-bar,
+    #app.record-mode #tool-bar, #app.record-mode #nudge-bar, #app.record-mode #tl-bar,
+    #app.record-mode #studio-dock, #app.record-mode #toast { display:none !important; }
+    #app.record-mode #stage-col { flex:1; border:none; background:#000; }
+    #app.record-mode #stage-wrap { height:100dvh; padding:0; }
+    .rec-exit { display:none; position:absolute; top:10px; right:10px; z-index:20; opacity:0.35; font-size:11px; padding:5px 9px; }
+    #app.record-mode .rec-exit { display:inline-flex; }
+    #viewport { position:relative; background:#000; border:1px solid #2a3548; border-radius:4px; overflow:hidden; touch-action:none; flex-shrink:0; }
+    .vp-hud { position:absolute; top:10px; left:10px; max-width:74%; padding:6px 10px; border-radius:4px; font-family:monospace; font-size:clamp(10px,2vw,13px); line-height:1.3; pointer-events:none; z-index:4; }
+    .vp-hud.system { background:rgba(8,18,38,0.82); border:1px solid rgba(110,175,255,0.7); color:#d8eaff; box-shadow:0 0 12px rgba(47,129,247,0.3); }
+    .vp-hud.clock { background:rgba(10,12,18,0.78); border:1px solid rgba(255,95,95,0.55); color:#ffd6d6; }
+    .vp-hud.warning { background:rgba(48,10,12,0.85); border:1px solid #f85149; color:#ffd4d1; }
+    .vp-sub { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); width:90%; text-align:center; font-size:clamp(11px,2.5vw,15px); font-weight:600; color:#f6f8ff; text-shadow:0 2px 6px #000,0 0 12px #000; pointer-events:none; z-index:4; }
+    #cam-bar, #tool-bar, #nudge-bar, #tl-bar { display:flex; align-items:center; gap:5px; padding:5px 8px; background:var(--p1); border-top:1px solid var(--bd); overflow-x:auto; flex-shrink:0; }
+    #tl-bar { background:#0c111b; }
     #nudge-bar { background:#131a27; flex-wrap:wrap; }
-    #nudge-bar.hidden { display:none; }
     #studio-dock { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--p1); }
-    #dock-tabs { display:flex; border-bottom:1px solid var(--bd); background:#0c1018; flex-shrink:0; }
-    .tab-btn { flex:1; padding:10px 4px; font-size:12px; font-weight:600; color:var(--mu); background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; min-height:38px; }
+    #dock-tabs { display:flex; border-bottom:1px solid var(--bd); background:#0c1018; flex-shrink:0; overflow-x:auto; }
+    .tab-btn { flex:1; padding:10px 4px; font-size:11px; font-weight:600; color:var(--mu); background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; min-height:38px; white-space:nowrap; }
     .tab-btn.active { color:var(--tx); border-bottom-color:var(--ac); background:var(--p1); }
     .tab-pane { display:none; flex:1; min-height:0; overflow-y:auto; touch-action:pan-y; padding:10px; }
     .tab-pane.active { display:block; }
@@ -97,13 +109,20 @@
     <div id="diag-panel">
       <div id="diag-log"></div>
       <div class="row" style="margin-top:6px;margin-bottom:0">
-        <button id="selftest-btn" class="primary" style="display:none">Run Self-Test (15)</button>
+        <button id="selftest-btn" class="primary" style="display:none">Run Self-Test (18)</button>
       </div>
     </div>
 
     <main id="workspace">
       <section id="stage-col">
-        <div id="stage-wrap"><div id="viewport"></div></div>
+        <div id="stage-wrap">
+          <div id="viewport">
+            <div id="vp-hud" class="vp-hud hidden"></div>
+            <div id="vp-subtitle" class="vp-sub hidden"></div>
+          </div>
+          <button id="rec-exit-btn" class="rec-exit">Exit Record</button>
+        </div>
+
         <div id="cam-bar">
           <select id="aspect-sel" class="compact-sel" title="Output Aspect Ratio">
             <option value="4:3">4:3</option>
@@ -115,6 +134,7 @@
           <div id="cam-buttons" class="grp"></div>
           <button id="save-cam-btn">+ Save View</button>
         </div>
+
         <div id="tool-bar">
           <button data-tool="select" class="active">Select</button>
           <button data-tool="move">Move</button>
@@ -125,12 +145,21 @@
           <span id="light-count-badge" class="pill">Lights: 0/5</span>
         </div>
         <div id="nudge-bar" class="hidden"></div>
+
+        <div id="tl-bar">
+          <button id="tl-play-btn" class="good" style="min-height:30px;padding:4px 9px">▶ Play</button>
+          <button id="tl-stop-btn" style="min-height:30px;padding:4px 8px">■</button>
+          <input id="tl-scrub" type="range" min="0" max="15" step="0.05" value="0" style="flex:1;min-width:90px;height:24px" />
+          <span id="tl-time-lbl" class="t-id" style="min-width:64px;text-align:right">0.0/15s</span>
+          <button id="rec-mode-btn" class="primary" style="min-height:30px;padding:4px 9px">Record</button>
+        </div>
       </section>
 
       <aside id="studio-dock">
         <nav id="dock-tabs">
           <button class="tab-btn active" data-tab="hierarchy">Hierarchy</button>
           <button class="tab-btn" data-tab="inspector">Inspector</button>
+          <button class="tab-btn" data-tab="timeline">Timeline</button>
           <button class="tab-btn" data-tab="assets">Assets</button>
           <button class="tab-btn" data-tab="scene">Scene &amp; AI</button>
         </nav>
@@ -160,30 +189,64 @@
           </div>
         </section>
 
+        <section id="tab-timeline" class="tab-pane">
+          <div class="card">
+            <div class="ctitle"><span>Sequence Settings</span></div>
+            <div class="row" style="margin-bottom:0">
+              <div class="fld"><label>Duration (s)</label><input type="number" id="tl-dur" min="1" max="120" step="1" value="15" /></div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:14px"><input type="checkbox" id="tl-loop" /> Loop</label>
+              <button id="tl-clear-btn" class="danger" style="margin-top:14px">Clear</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="ctitle"><span>Quick-Add Track at Current Time</span></div>
+            <div class="row">
+              <select id="tl-add-type" style="flex:1">
+                <option value="cameraCut">Camera Cut (Current Cam)</option>
+                <option value="cameraTween">Camera Pan (Active -> Target)</option>
+                <option value="objectTransform">Move/Rotate Selected Here</option>
+                <option value="objectVisibility">Toggle Selected Visibility</option>
+                <option value="lightControl">Flicker Light (Selected / Key)</option>
+                <option value="moodSwitch">Mood Switch (Selected Mood)</option>
+                <option value="subtitle">Subtitle Caption</option>
+                <option value="hudPopup">HUD Pop-Up Box</option>
+                <option value="audioCue">Audio / SFX Cue</option>
+              </select>
+              <button id="tl-add-btn" class="good">+ Add</button>
+            </div>
+            <div class="row" style="margin-bottom:0">
+              <div class="fld"><label>Pan Target Cam</label><select id="tl-cam2-sel"></select></div>
+              <div class="fld"><label>Audio / SFX</label><select id="tl-sfx-sel"></select></div>
+            </div>
+            <div class="row" style="margin-top:6px;margin-bottom:0">
+              <input type="text" id="tl-text-inp" placeholder="Subtitle or HUD title text..." />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="ctitle"><span>Timeline Tracks</span></div>
+            <div id="tl-track-list"></div>
+          </div>
+        </section>
+
         <section id="tab-assets" class="tab-pane">
           <div class="card">
             <div class="ctitle"><span>Custom Images &amp; Textures</span></div>
             <div class="row">
               <div class="fld">
                 <label>Retro Size</label>
-                <select id="tex-size-sel">
-                  <option value="64">64px (Ultra PS1)</option>
-                  <option value="128" selected>128px (Default PS1)</option>
-                  <option value="256">256px (Crisp)</option>
-                </select>
+                <select id="tex-size-sel"><option value="64">64px</option><option value="128" selected>128px</option><option value="256">256px</option></select>
               </div>
               <div class="fld">
                 <label>Mode</label>
-                <select id="tex-mode-sel">
-                  <option value="fit" selected>Poster / Sign / Cutout</option>
-                  <option value="tile">Wall / Floor (Tile 1:1)</option>
-                </select>
+                <select id="tex-mode-sel"><option value="fit" selected>Poster / Cutout</option><option value="tile">Wall / Floor Tile</option></select>
               </div>
             </div>
             <div class="row" style="margin-bottom:4px">
               <label class="file-lbl primary">+ Upload Image (PNG / JPG)<input id="tex-upload-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" /></label>
             </div>
-            <div id="vault-summary" class="t-id" style="margin-bottom:8px">0 / 24 textures</div>
+            <div id="vault-summary" class="t-id" style="margin-bottom:8px">0/24 textures</div>
             <div id="asset-list"></div>
           </div>
 
@@ -192,31 +255,31 @@
             <div class="row" style="margin-bottom:4px">
               <label class="file-lbl primary">+ Upload .glb Model<input id="glb-upload-input" type="file" style="display:none" /></label>
             </div>
-            <div id="model-summary" class="t-id" style="margin-bottom:8px">0 / 8 models</div>
+            <div id="model-summary" class="t-id" style="margin-bottom:8px">0/8 models</div>
             <div id="model-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="ctitle"><span>Custom Audio / Voiceover</span></div>
+            <div class="row" style="margin-bottom:4px">
+              <label class="file-lbl primary">+ Upload Audio (MP3/WAV)<input id="audio-upload-input" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a" style="display:none" /></label>
+            </div>
+            <div id="audio-summary" class="t-id" style="margin-bottom:8px">0/4 clips</div>
+            <div id="audio-list"></div>
           </div>
         </section>
 
         <section id="tab-scene" class="tab-pane">
           <div id="storage-diag" class="bmini"></div>
-
           <div class="card">
             <div class="ctitle"><span>Starter Templates (Auto-Snapshots First)</span></div>
-            <div class="row" style="margin-bottom:0">
-              <select id="tpl-sel" style="flex:1"></select>
-              <button id="load-tpl-btn" class="primary">Load</button>
-            </div>
+            <div class="row" style="margin-bottom:0"><select id="tpl-sel" style="flex:1"></select><button id="load-tpl-btn" class="primary">Load</button></div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Mood Presets (Reversible)</span></div>
-            <div class="row" style="margin-bottom:6px">
-              <select id="mood-sel" style="flex:1"></select>
-              <button id="apply-mood-btn" class="primary">Apply</button>
-            </div>
+            <div class="row" style="margin-bottom:6px"><select id="mood-sel" style="flex:1"></select><button id="apply-mood-btn" class="primary">Apply</button></div>
             <button id="restore-mood-btn" disabled style="width:100%">Restore Previous Custom Lighting</button>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Global Environment Lighting</span></div>
             <div class="grid3">
@@ -228,21 +291,13 @@
               <div class="fld"><label>Ambient (<span id="l-amb-val"></span>)</label><input type="range" id="l-amb-int" min="0" max="2.5" step="0.05" /></div>
               <div class="fld"><label>Key (<span id="l-key-val"></span>)</label><input type="range" id="l-key-int" min="0" max="4" step="0.05" /></div>
             </div>
-            <div class="row">
-              <button id="l-acc-toggle">Accent: ON</button>
-              <div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div>
-            </div>
+            <div class="row"><button id="l-acc-toggle">Accent: ON</button><div class="fld"><label>Fog Far (<span id="l-fog-val"></span>m)</label><input type="range" id="l-fog-far" min="4.5" max="25" step="0.5" /></div></div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Named Approved Snapshots</span></div>
-            <div class="row">
-              <input type="text" id="snap-name" placeholder="Snapshot name (e.g. Approved v1)" />
-              <button id="save-snap-btn" class="good">Save</button>
-            </div>
+            <div class="row"><input type="text" id="snap-name" placeholder="Snapshot name (e.g. Approved v1)" /><button id="save-snap-btn" class="good">Save</button></div>
             <div id="snap-list"></div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>Project Backup &amp; Storage</span></div>
             <div class="row">
@@ -252,7 +307,6 @@
               <button id="reset-btn" class="danger">Reset</button>
             </div>
           </div>
-
           <div class="card">
             <div class="ctitle"><span>AI Context &amp; Patch Runner</span><button id="copy-ctx-btn">Copy Context</button></div>
             <textarea id="ai-patch-input" placeholder='Paste AI Patch JSON...'></textarea>
@@ -273,40 +327,31 @@
       const diagEl = document.getElementById('diag-panel'), logEl = document.getElementById('diag-log');
       const telEl = document.getElementById('telemetry'), selfBtn = document.getElementById('selftest-btn'), lines = [];
       let bootOk = false, bootFailed = false, stage = 'Stage 1/5: Pre-flight WebGL';
-
       const draw = (m) => { if (m) diagEl.className = m; logEl.innerHTML = lines.join('<br>'); };
       window.__bootLog = (msg) => { lines.push(msg); draw(); };
       window.__setStage = (s) => { if (!bootFailed && !bootOk) { stage = s; telEl.textContent = s; window.__bootLog('[STAGE] ' + s); } };
       window.__bootFail = (title, detail) => {
         if (bootOk) { window.__bootLog('<strong style="color:#ff7b72">[RUNTIME] ' + title + '</strong>: ' + String(detail || '').replace(/</g, '&lt;')); diagEl.className = 'error'; return; }
-        if (bootFailed) return;
-        bootFailed = true; clearTimeout(tid); telEl.textContent = 'BOOT FAILED at ' + stage;
-        window.__bootLog('<strong style="color:#ff7b72">[FAILED] ' + title + '</strong>');
-        if (detail) window.__bootLog(String(detail).replace(/</g, '&lt;'));
-        draw('error');
+        if (bootFailed) return; bootFailed = true; clearTimeout(tid); telEl.textContent = 'BOOT FAILED at ' + stage;
+        window.__bootLog('<strong style="color:#ff7b72">[FAILED] ' + title + '</strong>'); if (detail) window.__bootLog(String(detail).replace(/</g, '&lt;')); draw('error');
       };
       window.__bootSuccess = () => {
-        if (bootFailed) return;
-        bootOk = true; clearTimeout(tid);
+        if (bootFailed) return; bootOk = true; clearTimeout(tid);
         window.__bootLog('<strong style="color:#3fb950">[OK] First retro 3D frame rendered!</strong>');
         selfBtn.style.display = 'inline-flex'; diagEl.className = 'ok hidden';
       };
-
       document.getElementById('toggle-diag').onclick = () => diagEl.classList.toggle('hidden');
       window.addEventListener('error', (e) => {
         if (e.message && e.message.includes('ResizeObserver loop')) return;
         window.__bootFail('Runtime/Load Error', (e.message || 'Resource failed') + ' | ' + (e.filename || e.target?.src || 'module'));
       }, true);
       window.addEventListener('unhandledrejection', (e) => window.__bootFail('Async Rejection', e.reason?.message || String(e.reason || 'Unknown')));
-
       window.__bootLog('Origin: ' + location.origin + ' | Protocol: ' + location.protocol + ' | Online: ' + navigator.onLine);
       try {
-        const c = document.createElement('canvas'); c.width = 32; c.height = 32;
-        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        const c = document.createElement('canvas'); c.width = 32; c.height = 32; const gl = c.getContext('webgl2') || c.getContext('webgl');
         if (!gl) window.__bootFail('WebGL Unsupported', 'Context returned null.');
         else {
-          const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-          const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'hidden';
+          const dbg = gl.getExtension('WEBGL_debug_renderer_info'), gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'hidden';
           const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }'); gl.compileShader(vs);
           const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor=vec4(1.0); }'); gl.compileShader(fs);
           if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS) || !gl.getShaderParameter(fs, gl.COMPILE_STATUS)) window.__bootFail('Shader Error', gl.getShaderInfoLog(vs) + ' ' + gl.getShaderInfoLog(fs));
@@ -314,7 +359,6 @@
           gl.getExtension('WEBGL_lose_context')?.loseContext();
         }
       } catch (err) { window.__bootFail('Pre-Flight WebGL Exception', err.message); }
-
       const tid = setTimeout(() => { if (!bootOk && !bootFailed) window.__bootFail('Startup Timeout (8s) at ' + stage, 'Module or Three.js CDN stalled.'); }, 8000);
     })();
   </script>
