@@ -1,10 +1,11 @@
 // src/store.js
 import {
-  BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS, MAX_CUSTOM_AUDIO, MAX_DYNAMIC_LIGHTS,
+  BUNDLE_VERSION, MAX_CUSTOM_TEXTURES, MAX_CUSTOM_MODELS, MAX_CUSTOM_AUDIO, MAX_CUSTOM_VIDEOS, MAX_DYNAMIC_LIGHTS,
   validateSceneDocument, validatePatch, validateTextureAsset,
-  validateModelAsset, validateAudioAsset, validateAssetsBlock, validateProjectBundle
+  validateModelAsset, validateAudioAsset, validateVideoAsset, validateAssetsBlock, validateProjectBundle
 } from './schema.js';
 import { createTemplateScene, getMoodLighting, MOOD_PRESETS } from './templates.js';
+import { deleteBinaryBlobFromIDB } from './storage.js';
 
 const cloneJSON = (d) => JSON.parse(JSON.stringify(d));
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -52,7 +53,7 @@ export function buildModificationReport(beforeDoc, afterDoc, { source = 'ai', su
   if (cameraChanges.length) lines.push(`* CAMERAS: ${cameraChanges.map((c) => `${c.path}: ${JSON.stringify(c.after)}`).join(', ')}`);
   if (renderProfileChanged) lines.push(`* PROFILE: ${renderProfileChanged.before} -> ${renderProfileChanged.after}`);
   if (aspectChanged) lines.push(`* ASPECT: ${aspectChanged.before} -> ${aspectChanged.after}`);
-  if (timelineChanged) lines.push(`* TIMELINE: ${afterDoc.timeline?.tracks?.length || 0} tracks (${afterDoc.timeline?.duration || 15}s)`);
+  if (timelineChanged) lines.push(`* TIMELINE: ${afterDoc.timeline?.cameraKeyframes?.length || 0} camKFs, ${afterDoc.timeline?.tracks?.length || 0} tracks (${afterDoc.timeline?.duration || 15}s)`);
   lines.push(`= UNTOUCHED (${untouchedIds.length}): ${untouchedIds.join(', ') || 'none'}`);
 
   return {
@@ -68,14 +69,15 @@ export class SceneStore {
     if (!c.valid) throw new Error(c.errors.join('; '));
     this._doc = cloneJSON(doc); this._maxHistory = maxHistory;
     this._undo = []; this._redo = []; this._snaps = [];
-    this._assets = { textures: {}, models: {}, audio: {} };
+    this._assets = { textures: {}, models: {}, audio: {}, videos: {} };
     if (initialAssets) {
       const ac = validateAssetsBlock(initialAssets);
       if (!ac.valid) throw new Error(ac.errors.join('; '));
       this._assets = {
         textures: cloneJSON(initialAssets.textures || {}),
         models: cloneJSON(initialAssets.models || {}),
-        audio: cloneJSON(initialAssets.audio || {})
+        audio: cloneJSON(initialAssets.audio || {}),
+        videos: cloneJSON(initialAssets.videos || {})
       };
     }
     this._savedCustomLighting = null; this._ls = new Map(); this._lastReport = null;
@@ -85,7 +87,10 @@ export class SceneStore {
   getObject(id) { const f = this._doc.objects.find((o) => o.id === id); return f ? cloneJSON(f) : null; }
   getDynamicLightCount() { return this._doc.objects.filter((o) => o.archetype === 'light_source').length; }
   getDynamicLightLimit() { return MAX_DYNAMIC_LIGHTS; }
-  getTimeline() { return cloneJSON(this._doc.timeline || { duration: 15, loop: false, tracks: [] }); }
+  getTimeline() {
+    const tl = this._doc.timeline || { duration: 15, loop: false, tracks: [], cameraKeyframes: [] };
+    return cloneJSON({ duration: tl.duration || 15, loop: Boolean(tl.loop), tracks: tl.tracks || [], cameraKeyframes: tl.cameraKeyframes || [] });
+  }
   getHistoryState() { return { canUndo: this._undo.length > 0, canRedo: this._redo.length > 0, undoCount: this._undo.length, redoCount: this._redo.length }; }
   hasSavedCustomLighting() { return this._savedCustomLighting !== null; }
   on(ev, fn) { if (!this._ls.has(ev)) this._ls.set(ev, new Set()); this._ls.get(ev).add(fn); return () => this._ls.get(ev)?.delete(fn); }
@@ -115,17 +120,12 @@ export class SceneStore {
       else if (op.op === 'update') { const i = next.objects.findIndex((o) => o.id === op.id); next.objects[i] = deepMerge(next.objects[i], op.changes); }
       else if (op.op === 'remove') {
         next.objects = next.objects.filter((o) => o.id !== op.id);
-        if (next.timeline?.tracks?.length) {
-          next.timeline.tracks = next.timeline.tracks.filter((tr) => tr.objectId !== op.id && tr.idTarget !== op.id);
-        }
+        if (next.timeline?.tracks?.length) next.timeline.tracks = next.timeline.tracks.filter((tr) => tr.objectId !== op.id && tr.idTarget !== op.id);
       } else if (op.op === 'setLighting') { next.lighting = deepMerge(next.lighting, op.changes); touchedLighting = true; }
       else if (op.op === 'setCamera') { if (op.camera) next.cameras.presets[op.cameraId] = cloneJSON(op.camera); if (op.setActive || !op.camera) next.cameras.activeId = op.cameraId; }
       else if (op.op === 'setRenderProfile') next.renderProfile = op.profile;
       else if (op.op === 'setAspect') next.meta.aspect = op.aspect;
-      else if (op.op === 'setTimeline') {
-        if (op.timeline === null) delete next.timeline;
-        else next.timeline = cloneJSON(op.timeline);
-      }
+      else if (op.op === 'setTimeline') { if (op.timeline === null) delete next.timeline; else next.timeline = cloneJSON(op.timeline); }
     }
     next.meta.updatedAt = new Date().toISOString();
     const post = validateSceneDocument(next);
@@ -138,20 +138,38 @@ export class SceneStore {
     return { ok: true, report, doc: this.getDoc() };
   }
 
-  setTimeline(timeline, summary = 'Update timeline') {
-    return this.applyPatch({ ops: [{ op: 'setTimeline', timeline }] }, { source: 'ui', summary });
-  }
+  setTimeline(timeline, summary = 'Update timeline') { return this.applyPatch({ ops: [{ op: 'setTimeline', timeline }] }, { source: 'ui', summary }); }
 
   addTimelineTrack(track) {
-    const tl = this.getTimeline();
-    tl.tracks.push(cloneJSON(track));
-    return this.setTimeline(tl, `Add timeline track ${track.id}`);
+    const tl = this.getTimeline(); tl.tracks.push(cloneJSON(track));
+    return this.setTimeline(tl, `Add track ${track.id}`);
   }
 
   removeTimelineTrack(trackId) {
+    const tl = this.getTimeline(); tl.tracks = tl.tracks.filter((tr) => tr.id !== trackId);
+    return this.setTimeline(tl, `Remove track ${trackId}`);
+  }
+
+  addCameraKeyframe(kf) {
     const tl = this.getTimeline();
-    tl.tracks = tl.tracks.filter((tr) => tr.id !== trackId);
-    return this.setTimeline(tl, `Remove timeline track ${trackId}`);
+    tl.cameraKeyframes.push(cloneJSON(kf));
+    tl.cameraKeyframes.sort((a, b) => a.t - b.t);
+    return this.setTimeline(tl, `Add camera keyframe @${kf.t}s`);
+  }
+
+  updateCameraKeyframe(kfId, changes) {
+    const tl = this.getTimeline();
+    const idx = tl.cameraKeyframes.findIndex((k) => k.id === kfId);
+    if (idx < 0) return { ok: false, errors: ['Keyframe not found.'] };
+    tl.cameraKeyframes[idx] = { ...tl.cameraKeyframes[idx], ...changes };
+    tl.cameraKeyframes.sort((a, b) => a.t - b.t);
+    return this.setTimeline(tl, `Update keyframe ${kfId}`);
+  }
+
+  removeCameraKeyframe(kfId) {
+    const tl = this.getTimeline();
+    tl.cameraKeyframes = tl.cameraKeyframes.filter((k) => k.id !== kfId);
+    return this.setTimeline(tl, `Remove keyframe ${kfId}`);
   }
 
   applyMoodPreset(moodId) {
@@ -165,7 +183,7 @@ export class SceneStore {
   restorePreviousLighting() {
     if (this._savedCustomLighting === null) return { ok: false, errors: ['No previous custom lighting saved.'] };
     const prev = cloneJSON(this._savedCustomLighting); this._savedCustomLighting = null;
-    return this.applyPatch({ ops: [{ op: 'setLighting', changes: prev }] }, { source: 'ui', summary: 'Restored previous custom lighting', _isMoodAction: true });
+    return this.applyPatch({ ops: [{ op: 'setLighting', changes: prev }] }, { source: 'ui', summary: 'Restored custom lighting', _isMoodAction: true });
   }
 
   loadTemplateScene(templateId) {
@@ -179,16 +197,13 @@ export class SceneStore {
     this._redo = []; this._savedCustomLighting = null; this._doc = nextDoc;
     const report = buildModificationReport(before, nextDoc, { source: 'template', summary: `Loaded "${nextDoc.meta.name}"` });
     this._lastReport = report;
-    this._emit('scene:loaded', { doc: this.getDoc() });
-    this._emit('timeline:changed', { timeline: this.getTimeline() });
-    this._emit('history:changed', this.getHistoryState());
-    this._emit('report:created', { report: cloneJSON(report) });
+    this._emit('scene:loaded', { doc: this.getDoc() }); this._emit('timeline:changed', { timeline: this.getTimeline() });
+    this._emit('history:changed', this.getHistoryState()); this._emit('report:created', { report: cloneJSON(report) });
     return { ok: true, doc: this.getDoc(), report };
   }
 
   nudgeObject(id, { posDelta, rotDelta, scaleDelta } = {}) {
-    const cur = this.getObject(id);
-    if (!cur) return { ok: false, errors: [`"${id}" not found.`] };
+    const cur = this.getObject(id); if (!cur) return { ok: false, errors: [`"${id}" not found.`] };
     const transform = {};
     if (posDelta) transform.pos = cur.transform.pos.map((v, i) => Number((v + posDelta[i]).toFixed(4)));
     if (rotDelta) transform.rot = cur.transform.rot.map((v, i) => Number((v + rotDelta[i]).toFixed(4)));
@@ -223,8 +238,7 @@ export class SceneStore {
   }
 
   saveSnapshot(name, note = '') {
-    const clean = String(name || '').trim();
-    if (!clean) return { ok: false, errors: ['Name required.'] };
+    const clean = String(name || '').trim(); if (!clean) return { ok: false, errors: ['Name required.'] };
     const snap = { id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: clean, note, createdAt: new Date().toISOString(), scene: cloneJSON(this._doc) };
     this._snaps.unshift(snap); this._emit('snapshots:changed', this.listSnapshots());
     return { ok: true, snapshot: cloneJSON(snap) };
@@ -233,8 +247,7 @@ export class SceneStore {
   listSnapshots() { return this._snaps.map((s) => ({ id: s.id, name: s.name, createdAt: s.createdAt, objectCount: s.scene.objects.length })); }
 
   restoreSnapshot(id) {
-    const snap = this._snaps.find((s) => s.id === id);
-    if (!snap) return { ok: false, errors: ['Snapshot not found.'] };
+    const snap = this._snaps.find((s) => s.id === id); if (!snap) return { ok: false, errors: ['Snapshot not found.'] };
     const before = cloneJSON(this._doc), restored = cloneJSON(snap.scene);
     const c = validateSceneDocument(restored); if (!c.valid) return { ok: false, errors: c.errors };
     this._undo.push(before); this._redo = []; this._doc = restored; this._savedCustomLighting = null;
@@ -251,19 +264,20 @@ export class SceneStore {
     this._emit('snapshots:changed', this.listSnapshots()); return { ok: true };
   }
 
-  getAssets() { return { textures: cloneJSON(this._assets.textures), models: cloneJSON(this._assets.models), audio: cloneJSON(this._assets.audio) }; }
+  getAssets() { return { textures: cloneJSON(this._assets.textures), models: cloneJSON(this._assets.models), audio: cloneJSON(this._assets.audio), videos: cloneJSON(this._assets.videos) }; }
   getTextureAsset(id) { const t = this._assets.textures[id]; return t ? cloneJSON(t) : null; }
   getModelAsset(id) { const m = this._assets.models[id]; return m ? cloneJSON(m) : null; }
   getAudioAsset(id) { const a = this._assets.audio[id]; return a ? cloneJSON(a) : null; }
+  getVideoAsset(id) { const v = this._assets.videos[id]; return v ? cloneJSON(v) : null; }
   listTextureAssets() { return Object.values(this._assets.textures).map((t) => ({ ...t, bytesApprox: Math.round((t.dataUrl.length * 3) / 4) })); }
   listModelAssets() { return Object.values(this._assets.models).map((m) => ({ ...m, bytesApprox: Math.round((m.dataUrl.length * 3) / 4) })); }
-  listAudioAssets() { return Object.values(this._assets.audio).map((a) => ({ ...a, bytesApprox: Math.round((a.dataUrl.length * 3) / 4) })); }
+  listAudioAssets() { return Object.values(this._assets.audio).map((a) => ({ ...a, bytesApprox: a.bytes || Math.round(((a.dataUrl || '').length * 3) / 4) })); }
+  listVideoAssets() { return Object.values(this._assets.videos).map((v) => ({ ...v, bytesApprox: v.bytes || 0 })); }
 
   addTextureAsset(asset) {
     const errs = validateTextureAsset(asset, 'texture'); if (errs.length) return { ok: false, errors: errs };
     if (!this._assets.textures[asset.id] && Object.keys(this._assets.textures).length >= MAX_CUSTOM_TEXTURES) return { ok: false, errors: [`Max texture limit (${MAX_CUSTOM_TEXTURES}) reached.`] };
-    this._assets.textures[asset.id] = cloneJSON(asset);
-    this._emit('assets:changed', { ...this.getAssets(), addedId: asset.id });
+    this._assets.textures[asset.id] = cloneJSON(asset); this._emit('assets:changed', { ...this.getAssets(), addedId: asset.id });
     return { ok: true, asset: cloneJSON(asset) };
   }
 
@@ -276,8 +290,7 @@ export class SceneStore {
   addModelAsset(asset) {
     const errs = validateModelAsset(asset, 'model'); if (errs.length) return { ok: false, errors: errs };
     if (!this._assets.models[asset.id] && Object.keys(this._assets.models).length >= MAX_CUSTOM_MODELS) return { ok: false, errors: [`Max model limit (${MAX_CUSTOM_MODELS}) reached.`] };
-    this._assets.models[asset.id] = cloneJSON(asset);
-    this._emit('assets:changed', { ...this.getAssets(), addedModelId: asset.id });
+    this._assets.models[asset.id] = cloneJSON(asset); this._emit('assets:changed', { ...this.getAssets(), addedModelId: asset.id });
     return { ok: true, asset: cloneJSON(asset) };
   }
 
@@ -290,14 +303,31 @@ export class SceneStore {
   addAudioAsset(asset) {
     const errs = validateAudioAsset(asset, 'audio'); if (errs.length) return { ok: false, errors: errs };
     if (!this._assets.audio[asset.id] && Object.keys(this._assets.audio).length >= MAX_CUSTOM_AUDIO) return { ok: false, errors: [`Max audio limit (${MAX_CUSTOM_AUDIO}) reached.`] };
-    this._assets.audio[asset.id] = cloneJSON(asset);
-    this._emit('assets:changed', { ...this.getAssets(), addedAudioId: asset.id });
+    this._assets.audio[asset.id] = cloneJSON(asset); this._emit('assets:changed', { ...this.getAssets(), addedAudioId: asset.id });
     return { ok: true, asset: cloneJSON(asset) };
   }
 
   removeAudioAsset(id) {
     if (!this._assets.audio[id]) return { ok: false, errors: [`Audio "${id}" not found.`] };
-    delete this._assets.audio[id]; this._emit('assets:changed', { ...this.getAssets(), removedAudioId: id });
+    const wasBlob = this._assets.audio[id].storage === 'idb_blob';
+    delete this._assets.audio[id];
+    if (wasBlob) deleteBinaryBlobFromIDB(id).catch(() => {});
+    this._emit('assets:changed', { ...this.getAssets(), removedAudioId: id });
+    return { ok: true };
+  }
+
+  addVideoAsset(asset) {
+    const errs = validateVideoAsset(asset, 'video'); if (errs.length) return { ok: false, errors: errs };
+    if (!this._assets.videos[asset.id] && Object.keys(this._assets.videos).length >= MAX_CUSTOM_VIDEOS) return { ok: false, errors: [`Max video limit (${MAX_CUSTOM_VIDEOS}) reached.`] };
+    this._assets.videos[asset.id] = cloneJSON(asset); this._emit('assets:changed', { ...this.getAssets(), addedVideoId: asset.id });
+    return { ok: true, asset: cloneJSON(asset) };
+  }
+
+  removeVideoAsset(id) {
+    if (!this._assets.videos[id]) return { ok: false, errors: [`Video "${id}" not found.`] };
+    delete this._assets.videos[id];
+    deleteBinaryBlobFromIDB(id).catch(() => {});
+    this._emit('assets:changed', { ...this.getAssets(), removedVideoId: id });
     return { ok: true };
   }
 
@@ -306,7 +336,10 @@ export class SceneStore {
   loadBundle(b) {
     const c = validateProjectBundle(b); if (!c.valid) return { ok: false, errors: c.errors };
     this._doc = cloneJSON(b.activeScene); this._snaps = cloneJSON(b.snapshots);
-    this._assets = { textures: cloneJSON(b.assets?.textures || {}), models: cloneJSON(b.assets?.models || {}), audio: cloneJSON(b.assets?.audio || {}) };
+    this._assets = {
+      textures: cloneJSON(b.assets?.textures || {}), models: cloneJSON(b.assets?.models || {}),
+      audio: cloneJSON(b.assets?.audio || {}), videos: cloneJSON(b.assets?.videos || {})
+    };
     this._undo = []; this._redo = []; this._lastReport = null; this._savedCustomLighting = null;
     this._emit('assets:changed', this.getAssets()); this._emit('scene:loaded', { doc: this.getDoc() });
     this._emit('timeline:changed', { timeline: this.getTimeline() });
