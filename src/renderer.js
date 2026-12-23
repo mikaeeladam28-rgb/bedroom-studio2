@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RetroTextureLibrary } from './textures.js';
 import { RetroModelLibrary } from './models.js';
+import { RetroVideoLibrary } from './videos.js';
 
 export const ASPECT_FACTORS = { '4:3': 4 / 3, '9:16': 9 / 16, '16:9': 16 / 9, '1:1': 1 };
 
@@ -53,10 +54,12 @@ export class RetroSceneRenderer {
     this.onError = onError || (() => {});
     this.onFirstFrame = onFirstFrame || (() => {});
 
-    this.textures = new RetroTextureLibrary(); this.models = new RetroModelLibrary();
+    this.textures = new RetroTextureLibrary();
+    this.models = new RetroModelLibrary();
+    this.videos = new RetroVideoLibrary();
     this.meshRegistry = new Map(); this._particleSystems = new Map(); this._lightGizmos = new Map();
-    this._overriddenIds = new Set(); this._gizmosVisible = true; this._timelineCameraActive = false;
-    this.selectedId = null;
+    this._videoObjectMap = new Map(); this._overriddenIds = new Set();
+    this._gizmosVisible = true; this._timelineCameraActive = false; this.selectedId = null;
 
     this._disposed = false; this._rafId = null; this._resizeRaf = null; this._firstFrameDone = false;
     this._lastFrameMs = 0; this._fpsFrames = 0; this._fpsStart = performance.now();
@@ -70,6 +73,8 @@ export class RetroSceneRenderer {
     } catch (err) { this.onError(err); throw err; }
   }
 
+  getCanvasElement() { return this.renderer?.domElement || null; }
+
   _initThree() {
     this.scene = new THREE.Scene(); this.worldGroup = new THREE.Group(); this.scene.add(this.worldGroup);
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'low-power', preserveDrawingBuffer: false });
@@ -81,7 +86,7 @@ export class RetroSceneRenderer {
     this.camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.08, 65);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true; this.controls.dampingFactor = 0.09;
-    this.controls.minDistance = 0.5; this.controls.maxDistance = 18.0; this.controls.maxPolarAngle = Math.PI * 0.92;
+    this.controls.minDistance = 0.4; this.controls.maxDistance = 18.0; this.controls.maxPolarAngle = Math.PI * 0.92;
     this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
     this.ambientLight = new THREE.AmbientLight('#293545', 0.72);
@@ -171,6 +176,21 @@ export class RetroSceneRenderer {
     this.camera.updateProjectionMatrix();
   }
 
+  focusOnObject(id) {
+    const g = id ? this.meshRegistry.get(id) : null;
+    if (!g) return false;
+    const box = new THREE.Box3().setFromObject(g), center = new THREE.Vector3(), size = new THREE.Vector3();
+    box.getCenter(center); box.getSize(size);
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const minDist = Math.max(1.2, Math.max(size.x, size.y, size.z) * 1.45);
+    if (offset.length() < 0.2) offset.set(0, 0.8, minDist);
+    else if (offset.length() > minDist * 3.5) offset.setLength(minDist * 1.8);
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).add(offset);
+    this.controls.update();
+    return true;
+  }
+
   setEditorGizmosVisible(visible) {
     this._gizmosVisible = Boolean(visible);
     for (const [id, gizmo] of this._lightGizmos.entries()) {
@@ -181,7 +201,6 @@ export class RetroSceneRenderer {
 
   getModelMaterialSummary(id) { return this.meshRegistry.get(id)?.userData?.glbLightingInfo || null; }
 
-  // Non-destructive timeline frame application
   applyTimelineFrame(frameState) {
     if (!frameState) return;
     this._selHelper.visible = false;
@@ -193,74 +212,70 @@ export class RetroSceneRenderer {
       this.camera.position.set(...frameState.camera.pos);
       this.camera.lookAt(...frameState.camera.target);
       this.camera.updateProjectionMatrix();
+    } else {
+      this._timelineCameraActive = false; // Keep Free-Cam unlocked when no camera keyframes!
     }
     if (frameState.lighting) this._applyLighting(frameState.lighting);
 
-    // Revert any previously overridden objects no longer overridden at t
     for (const id of [...this._overriddenIds]) {
       if (!frameState.objectOverrides.has(id)) {
         const base = this.store.getObject(id), g = this.meshRegistry.get(id);
         if (base && g) {
           g.position.set(...base.transform.pos); g.rotation.set(...base.transform.rot); g.scale.set(...base.transform.scale);
-          if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base);
-          else g.visible = base.visible !== false;
+          if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base); else g.visible = base.visible !== false;
         }
         this._overriddenIds.delete(id);
       }
     }
-
     for (const [id, ov] of frameState.objectOverrides.entries()) {
       const g = this.meshRegistry.get(id); if (!g) continue;
       g.position.set(...ov.pos); g.rotation.set(...ov.rot); g.scale.set(...ov.scale);
       if (g.userData.archetype === 'light_source' && g.userData.lightRef) {
         const base = this.store.getObject(id);
         if (base) this._syncLightInPlace(g, { ...base, visible: ov.visible, material: { ...base.material, color: ov.color || base.material.color }, props: ov.lightProps || base.props });
-      } else {
-        g.visible = ov.visible;
-      }
+      } else g.visible = ov.visible;
       this._overriddenIds.add(id);
     }
+    if (frameState.videoStates) this.videos.syncPlaybackStates(frameState.videoStates, this._videoObjectMap);
   }
 
   clearTimelinePreview() {
     this._timelineCameraActive = false;
+    this.videos.pauseAllAndReset();
     const doc = this.store.getDoc();
     for (const id of [...this._overriddenIds]) {
       const base = this.store.getObject(id), g = this.meshRegistry.get(id);
       if (base && g) {
         g.position.set(...base.transform.pos); g.rotation.set(...base.transform.rot); g.scale.set(...base.transform.scale);
-        if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base);
-        else g.visible = base.visible !== false;
+        if (g.userData.archetype === 'light_source') this._syncLightInPlace(g, base); else g.visible = base.visible !== false;
       }
     }
     this._overriddenIds.clear();
     this._applyLighting(doc.lighting);
     this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
-    if (this.selectedId && this.meshRegistry.has(this.selectedId)) {
-      this._selBox.setFromObject(this.meshRegistry.get(this.selectedId));
-      this._selHelper.visible = true;
-    }
+    if (this.selectedId && this.meshRegistry.has(this.selectedId)) { this._selBox.setFromObject(this.meshRegistry.get(this.selectedId)); this._selHelper.visible = true; }
   }
 
-  _syncVaultAssets({ textures = {}, models = {}, removedId = null, removedModelId = null } = {}) {
+  _syncVaultAssets({ textures = {}, models = {}, videos = {}, removedId = null, removedModelId = null, removedVideoId = null } = {}) {
     this.textures.syncCustomTextures(textures, (id) => this._refreshObjectsUsingTexture(id));
     this.models.syncModels(models, (id) => this._refreshObjectsUsingModel(id));
+    this.videos.syncVideos(videos, (id) => this._refreshObjectsUsingVideo(id));
     if (removedId) this._refreshObjectsUsingTexture(removedId);
     if (removedModelId) this._refreshObjectsUsingModel(removedModelId);
+    if (removedVideoId) this._refreshObjectsUsingVideo(removedVideoId);
   }
 
   _refreshObjectsUsingTexture(texId) {
     if (!texId || this._disposed) return;
-    for (const obj of this.store.getDoc().objects) {
-      if (obj.material?.textureId === texId || obj.material?.secondaryTextureId === texId) this._rebuildSingleObject(obj);
-    }
+    for (const o of this.store.getDoc().objects) if (o.material?.textureId === texId || o.material?.secondaryTextureId === texId) this._rebuildSingleObject(o);
   }
-
   _refreshObjectsUsingModel(modelId) {
     if (!modelId || this._disposed) return;
-    for (const obj of this.store.getDoc().objects) {
-      if (obj.archetype === 'glb_model' && obj.props?.modelId === modelId) this._rebuildSingleObject(obj);
-    }
+    for (const o of this.store.getDoc().objects) if (o.archetype === 'glb_model' && o.props?.modelId === modelId) this._rebuildSingleObject(o);
+  }
+  _refreshObjectsUsingVideo(vidId) {
+    if (!vidId || this._disposed) return;
+    for (const o of this.store.getDoc().objects) if (o.archetype === 'video_plane' && o.props?.videoId === vidId) this._rebuildSingleObject(o);
   }
 
   _rebuildSingleObject(obj) {
@@ -273,9 +288,7 @@ export class RetroSceneRenderer {
     this._unsubs = [
       this.store.on('object:added', ({ object }) => { this._addObjectMesh(object); this._singleUpdateCount++; }),
       this.store.on('object:updated', ({ id, object, changedFields }) => { this._updateObjectInPlace(id, object, changedFields); this._singleUpdateCount++; }),
-      this.store.on('object:removed', ({ id }) => {
-        this._removeObjectMesh(id); if (this.selectedId === id) this.selectObject(null, { notify: true }); this._singleUpdateCount++;
-      }),
+      this.store.on('object:removed', ({ id }) => { this._removeObjectMesh(id); if (this.selectedId === id) this.selectObject(null, { notify: true }); this._singleUpdateCount++; }),
       this.store.on('assets:changed', (p) => this._syncVaultAssets(p)),
       this.store.on('lighting:changed', ({ lighting }) => this._applyLighting(lighting)),
       this.store.on('camera:changed', ({ cameras }) => this.applyCameraPreset(cameras.activeId, cameras)),
@@ -291,9 +304,7 @@ export class RetroSceneRenderer {
   _bindTouchInteraction() {
     const dom = this.renderer.domElement; let dx = 0, dy = 0, dt = 0;
     dom.addEventListener('pointerdown', (e) => { dx = e.clientX; dy = e.clientY; dt = performance.now(); });
-    dom.addEventListener('pointerup', (e) => {
-      if (!this._timelineCameraActive && Math.hypot(e.clientX - dx, e.clientY - dy) < 8 && performance.now() - dt < 320) this._raycastAt(e.clientX, e.clientY);
-    });
+    dom.addEventListener('pointerup', (e) => { if (!this._timelineCameraActive && Math.hypot(e.clientX - dx, e.clientY - dy) < 8 && performance.now() - dt < 320) this._raycastAt(e.clientX, e.clientY); });
   }
 
   _raycastAt(cx, cy) {
@@ -319,7 +330,7 @@ export class RetroSceneRenderer {
   loadFullScene(doc) {
     this._rebuildCount++; this._timelineCameraActive = false; this._overriddenIds.clear();
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
-    this._particleSystems.clear(); this._lightGizmos.clear();
+    this._particleSystems.clear(); this._lightGizmos.clear(); this._videoObjectMap.clear();
     doc.objects.forEach((o) => this._addObjectMesh(o));
     this._applyLighting(doc.lighting); this.applyCameraPreset(doc.cameras.activeId, doc.cameras);
     this._initPostProcess(); this._lastAspect = ''; this._handleResize();
@@ -389,7 +400,7 @@ export class RetroSceneRenderer {
   }
 
   _removeObjectMesh(id) {
-    this._particleSystems.delete(id); this._lightGizmos.delete(id); this._overriddenIds.delete(id);
+    this._particleSystems.delete(id); this._lightGizmos.delete(id); this._videoObjectMap.delete(id); this._overriddenIds.delete(id);
     const g = this.meshRegistry.get(id); if (!g) return;
     this.worldGroup.remove(g);
     if (g.userData.clonedMaterials) g.userData.clonedMaterials.forEach((m) => m.dispose());
@@ -407,21 +418,38 @@ export class RetroSceneRenderer {
     m.rotation.x = -Math.PI / 2; m.position.y = 0.004; g.add(m);
   }
 
+  _applyChromaKeyShader(mat, ck) {
+    const keyCol = new THREE.Color(ck.color || '#ffffff');
+    const srgbCol = new THREE.Color(keyCol.r, keyCol.g, keyCol.b); // compare in sRGB space
+    const keyVec = new THREE.Vector3(Math.pow(srgbCol.r, 1 / 2.2), Math.pow(srgbCol.g, 1 / 2.2), Math.pow(srgbCol.b, 1 / 2.2));
+    const thresh = ck.threshold ?? 0.25, soft = ck.softness ?? 0.06;
+    if (soft > 0.01) mat.transparent = true;
+    mat.customProgramCacheKey = () => 'chroma_key_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uCkColor = { value: keyVec };
+      shader.uniforms.uCkThresh = { value: thresh };
+      shader.uniforms.uCkSoft = { value: soft };
+      shader.fragmentShader = `uniform vec3 uCkColor; uniform float uCkThresh, uCkSoft;\n` +
+        shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+          vec3 ckSrgb = pow(clamp(diffuseColor.rgb, 0.0, 1.0), vec3(1.0 / 2.2));
+          float ckDist = distance(ckSrgb, uCkColor);
+          if (ckDist < uCkThresh) discard;
+          diffuseColor.a *= smoothstep(uCkThresh, uCkThresh + max(0.001, uCkSoft), ckDist);`);
+    };
+  }
+
   _applyGLBSelectiveEmissive(inst, g, m, p) {
     const matNames = new Map();
     inst.traverse((c) => {
-      if (c.isMesh && c.material) {
-        (Array.isArray(c.material) ? c.material : [c.material]).forEach((mat) => {
-          if (!matNames.has(mat)) matNames.set(mat, new Set());
-          if (c.name) matNames.get(mat).add(c.name); if (mat.name) matNames.get(mat).add(mat.name);
-        });
-      }
+      if (c.isMesh && c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach((mat) => {
+        if (!matNames.has(mat)) matNames.set(mat, new Set());
+        if (c.name) matNames.get(mat).add(c.name); if (mat.name) matNames.get(mat).add(mat.name);
+      });
     });
     const uniqueCount = matNames.size, origSet = new Set(), namedSet = new Set();
     for (const [mat, names] of matNames.entries()) {
       const hasOrig = 'emissive' in mat && ((mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b > 0.02)) || Boolean(mat.emissiveMap));
-      if (hasOrig) origSet.add(mat);
-      else if (uniqueCount > 1 && [...names].some((nm) => EMITTER_NAME_RE.test(nm))) namedSet.add(mat);
+      if (hasOrig) origSet.add(mat); else if (uniqueCount > 1 && [...names].some((nm) => EMITTER_NAME_RE.test(nm))) namedSet.add(mat);
     }
     if (namedSet.size >= uniqueCount) namedSet.clear();
     const hasOrigEmissive = origSet.size > 0, isSingleCombined = uniqueCount <= 1 && !hasOrigEmissive;
@@ -429,8 +457,7 @@ export class RetroSceneRenderer {
 
     let targets = new Set();
     if (mode !== 'off' && m.emissive && glbEmInt > 0 && !isSingleCombined) {
-      if (mode === 'all') { for (const mat of matNames.keys()) if ('emissive' in mat) targets.add(mat); }
-      else targets = autoSet;
+      if (mode === 'all') { for (const mat of matNames.keys()) if ('emissive' in mat) targets.add(mat); } else targets = autoSet;
     }
     if (targets.size > 0) {
       const clonedMap = new Map();
@@ -470,6 +497,15 @@ export class RetroSceneRenderer {
     const pln = (w, h, mat, x = 0, y = 0, z = 0, rx = 0, ry = 0) => { const k = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); k.position.set(x, y, z); k.rotation.set(rx, ry, 0); g.add(k); return k; };
 
     switch (obj.archetype) {
+      case 'video_plane': {
+        if (p.videoId) this._videoObjectMap.set(obj.id, p.videoId);
+        const ve = p.videoId ? this.videos.getVideoEntry(p.videoId) : null;
+        const W = p.width || 1.2, H = p.height || (ve ? Number((W * (ve.height / ve.width)).toFixed(3)) : 1.6);
+        if (obj.contactShadow) this._addCS(g, W, 0.35);
+        const mat = ve ? std('#ffffff', { map: ve.texture, side: THREE.DoubleSide, roughness: 0.88, ...emOpts }) : std(col, { side: THREE.DoubleSide, wireframe: true });
+        if (ve && m.chromaKey?.enabled) this._applyChromaKeyShader(mat, m.chromaKey);
+        pln(W, H, mat, 0, H / 2, 0); break;
+      }
       case 'light_source': {
         const lt = p.lightType || 'point', active = (obj.visible !== false) && (p.enabled !== false);
         const intensity = active ? (p.intensity ?? 2.0) : 0, dist = p.distance ?? 10, decay = p.decay ?? 1.3;
@@ -499,137 +535,36 @@ export class RetroSceneRenderer {
       }
       case 'terrain_ground': pln(p.width || 18, p.depth || 18, applyTexOpts(null, { roughness: 0.94 }), 0, 0, 0, -Math.PI / 2, 0); break;
       case 'structure_block': { const W = p.width || 1, H = p.height || 1, D = p.depth || 1; if (obj.contactShadow) this._addCS(g, W, D); box(W, H, D, applyTexOpts(null), 0, H / 2, 0); break; }
-      case 'street_lamp': {
-        const H = p.height || 4.0, hw = p.headWidth || 0.42, pm = std(col, { metalness: 0.3 });
-        if (obj.contactShadow) this._addCS(g, 0.45, 0.45);
-        cyl(0.06, 0.09, H, 8, pm, 0, H / 2, 0); box(0.08, 0.08, hw * 1.4, pm, 0, H - 0.04, hw * 0.55);
-        box(hw, 0.08, hw * 0.65, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }) : std('#333333'), 0, H - 0.1, hw * 1.05); break;
-      }
-      case 'well_prop': {
-        if (obj.contactShadow) this._addCS(g, 1.5, 1.5); const rm = std(sec);
-        cyl(0.68, 0.72, 0.78, 12, applyTexOpts(null), 0, 0.39, 0);
-        cyl(0.54, 0.54, 0.04, 12, p.roofGlow ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff3b1f' }) : std('#090b0f'), 0, 0.77, 0);
-        box(0.09, 1.1, 0.09, rm, -0.58, 1.25, 0); box(0.09, 1.1, 0.09, rm, 0.58, 1.25, 0);
-        box(1.5, 0.07, 0.92, rm, 0, 1.98, 0.36, 0.62, 0, 0); box(1.5, 0.07, 0.92, rm, 0, 1.98, -0.36, -0.62, 0, 0);
-        if (p.roofGlow) box(0.45, 0.45, 0.03, new THREE.MeshBasicMaterial({ color: m.emissive || '#ff2a1a' }), 0, 2.02, 0.52, 0.62, 0, 0.78);
-        break;
-      }
-      case 'entity_figure': {
-        const L = p.limbScale || 1.0, pose = p.pose || 'idle', bm = applyTexOpts(null), sm = std(sec);
-        if (obj.contactShadow) this._addCS(g, 0.65, 0.65);
-        box(0.15, 0.9 * L, 0.15, sm, -0.11, 0.45 * L, 0); box(0.15, 0.9 * L, 0.15, sm, 0.11, 0.45 * L, 0);
-        box(0.42, 0.68 * L, 0.24, bm, 0, 1.22 * L, 0); box(0.24, 0.28, 0.24, bm, 0, 1.72 * L, 0);
-        if (pose === 'reaching') { box(0.12, 0.12, 0.72 * L, bm, -0.28, 1.44 * L, 0.34 * L); box(0.12, 0.12, 0.72 * L, bm, 0.28, 1.44 * L, 0.34 * L); }
-        else { const ah = pose === 'watcher' ? 0.76 * L : 0.88 * L; box(0.11, ah, 0.11, bm, -0.29, 1.2 * L, 0, 0, 0, -0.06); box(0.11, ah, 0.11, bm, 0.29, 1.2 * L, 0, 0, 0, 0.06); }
-        if (p.glowingEyes) { const em = new THREE.MeshBasicMaterial({ color: m.emissive || '#e6f0ff' }); box(0.045, 0.035, 0.03, em, -0.055, 1.74 * L, 0.125); box(0.045, 0.035, 0.03, em, 0.055, 1.74 * L, 0.125); }
-        break;
-      }
+      case 'street_lamp': { const H = p.height || 4.0, hw = p.headWidth || 0.42, pm = std(col, { metalness: 0.3 }); if (obj.contactShadow) this._addCS(g, 0.45, 0.45); cyl(0.06, 0.09, H, 8, pm, 0, H / 2, 0); box(0.08, 0.08, hw * 1.4, pm, 0, H - 0.04, hw * 0.55); box(hw, 0.08, hw * 0.65, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffaa4a' }) : std('#333333'), 0, H - 0.1, hw * 1.05); break; }
+      case 'well_prop': { if (obj.contactShadow) this._addCS(g, 1.5, 1.5); const rm = std(sec); cyl(0.68, 0.72, 0.78, 12, applyTexOpts(null), 0, 0.39, 0); cyl(0.54, 0.54, 0.04, 12, p.roofGlow ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff3b1f' }) : std('#090b0f'), 0, 0.77, 0); box(0.09, 1.1, 0.09, rm, -0.58, 1.25, 0); box(0.09, 1.1, 0.09, rm, 0.58, 1.25, 0); box(1.5, 0.07, 0.92, rm, 0, 1.98, 0.36, 0.62, 0, 0); box(1.5, 0.07, 0.92, rm, 0, 1.98, -0.36, -0.62, 0, 0); if (p.roofGlow) box(0.45, 0.45, 0.03, new THREE.MeshBasicMaterial({ color: m.emissive || '#ff2a1a' }), 0, 2.02, 0.52, 0.62, 0, 0.78); break; }
+      case 'entity_figure': { const L = p.limbScale || 1.0, pose = p.pose || 'idle', bm = applyTexOpts(null), sm = std(sec); if (obj.contactShadow) this._addCS(g, 0.65, 0.65); box(0.15, 0.9 * L, 0.15, sm, -0.11, 0.45 * L, 0); box(0.15, 0.9 * L, 0.15, sm, 0.11, 0.45 * L, 0); box(0.42, 0.68 * L, 0.24, bm, 0, 1.22 * L, 0); box(0.24, 0.28, 0.24, bm, 0, 1.72 * L, 0); if (pose === 'reaching') { box(0.12, 0.12, 0.72 * L, bm, -0.28, 1.44 * L, 0.34 * L); box(0.12, 0.12, 0.72 * L, bm, 0.28, 1.44 * L, 0.34 * L); } else { const ah = pose === 'watcher' ? 0.76 * L : 0.88 * L; box(0.11, ah, 0.11, bm, -0.29, 1.2 * L, 0, 0, 0, -0.06); box(0.11, ah, 0.11, bm, 0.29, 1.2 * L, 0, 0, 0, 0.06); } if (p.glowingEyes) { const em = new THREE.MeshBasicMaterial({ color: m.emissive || '#e6f0ff' }); box(0.045, 0.035, 0.03, em, -0.055, 1.74 * L, 0.125); box(0.045, 0.035, 0.03, em, 0.055, 1.74 * L, 0.125); } break; }
       case 'particles_field': {
-        const cap = this._activeProfile?.id === 'performance' ? 150 : 280, count = Math.min(cap, Math.max(10, p.count || 140));
-        const W = p.width || 6, H = p.height || 4, D = p.depth || 6, kind = p.kind || 'dust';
+        const cap = this._activeProfile?.id === 'performance' ? 150 : 280, count = Math.min(cap, Math.max(10, p.count || 140)), W = p.width || 6, H = p.height || 4, D = p.depth || 6, kind = p.kind || 'dust';
         const posArr = new Float32Array(count * 3), velArr = new Float32Array(count);
-        for (let i = 0; i < count; i++) {
-          posArr[i * 3] = (Math.random() - 0.5) * W; posArr[i * 3 + 1] = (Math.random() - 0.5) * H; posArr[i * 3 + 2] = (Math.random() - 0.5) * D;
-          velArr[i] = kind === 'rain' ? -(3.2 + Math.random() * 2.0) : kind === 'embers' ? (0.35 + Math.random() * 0.55) : -(0.22 + Math.random() * 0.35);
-        }
+        for (let i = 0; i < count; i++) { posArr[i * 3] = (Math.random() - 0.5) * W; posArr[i * 3 + 1] = (Math.random() - 0.5) * H; posArr[i * 3 + 2] = (Math.random() - 0.5) * D; velArr[i] = kind === 'rain' ? -(3.2 + Math.random() * 2.0) : kind === 'embers' ? (0.35 + Math.random() * 0.55) : -(0.22 + Math.random() * 0.35); }
         const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
         const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: col, size: kind === 'rain' ? 0.05 : 0.07, transparent: true, opacity: 0.78, depthWrite: false }));
         g.add(pts); this._particleSystems.set(obj.id, { points: pts, velocities: velArr, kind, W, H, D, count }); break;
       }
-      case 'glb_model': {
-        const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null;
-        if (inst) {
-          g.userData.isModelClone = true; this._applyGLBSelectiveEmissive(inst, g, m, p);
-          g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9);
-        } else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0);
-        break;
-      }
-      case 'image_plane': {
-        const W = p.width || 1.0, H = p.height || (customMeta ? Number((W * (customMeta.height / customMeta.width)).toFixed(3)) : 1.0);
-        if (obj.contactShadow) this._addCS(g, W, 0.35);
-        pln(W, H, applyTexOpts(null, { side: THREE.DoubleSide, roughness: 0.9 }), 0, H / 2, 0); break;
-      }
+      case 'glb_model': { const inst = p.modelId ? this.models.instantiateModel(p.modelId) : null; if (inst) { g.userData.isModelClone = true; this._applyGLBSelectiveEmissive(inst, g, m, p); g.add(inst); if (obj.contactShadow) this._addCS(g, 0.9, 0.9); } else box(0.6, 0.8, 0.6, new THREE.MeshBasicMaterial({ color: col, wireframe: true }), 0, 0.4, 0); break; }
+      case 'image_plane': { const W = p.width || 1.0, H = p.height || (customMeta ? Number((W * (customMeta.height / customMeta.width)).toFixed(3)) : 1.0); if (obj.contactShadow) this._addCS(g, W, 0.35); pln(W, H, applyTexOpts(null, { side: THREE.DoubleSide, roughness: 0.9 }), 0, H / 2, 0); break; }
       case 'door': { const W = p.width || 0.92, H = p.height || 2.08; box(W + 0.1, H + 0.05, 0.07, std(col), 0, (H + 0.05) / 2, 0); box(W - 0.04, H - 0.02, 0.09, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0.01); box(0.06, 0.06, 0.08, std(sec, { metalness: 0.4 }), W * 0.36, 0.96, 0.06); break; }
-      case 'window_blinds': {
-        const W = p.width || 1.35, H = p.height || 1.15, sl = p.slatCount || 10, sm = std('#2b3038');
-        box(W + 0.1, H + 0.1, 0.06, std(col), 0, H / 2, 0);
-        pln(W, H, customTex ? new THREE.MeshBasicMaterial({ map: customTex }) : new THREE.MeshBasicMaterial({ color: m.emissive || '#1e324a' }), 0, H / 2, 0.035);
-        for (let i = 0; i < sl; i++) box(W - 0.04, 0.022, 0.045, sm, 0, 0.1 + (i / sl) * (H - 0.14), 0.055, 0.42); break;
-      }
-      case 'wardrobe': {
-        const W = p.width || 1.1, H = p.height || 2.05, D = p.depth || 0.7, hm = std('#9c8656');
-        if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H - 0.06, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, (H - 0.06) / 2, 0);
-        box(W + 0.06, 0.06, D + 0.05, std(sec), 0, H - 0.03, 0); box(0.02, H - 0.14, 0.02, std(sec), 0, (H - 0.06) / 2, D / 2 + 0.005);
-        box(0.03, 0.14, 0.04, hm, -0.07, 1.05, D / 2 + 0.02); box(0.03, 0.14, 0.04, hm, 0.07, 1.05, D / 2 + 0.02); break;
-      }
-      case 'bed': {
-        const W = p.width || 1.15, D = p.depth || 2.0, fm = std(sec); if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, 0.2, D, fm, 0, 0.16, 0); box(W, 0.85, 0.08, fm, 0, 0.425, -D / 2 + 0.04);
-        box(W - 0.06, 0.22, D - 0.1, std('#9ea39b'), 0, 0.36, 0.02); box(W - 0.02, 0.18, D * 0.7, applyTexOpts(null), 0, 0.4, 0.22);
-        box(0.62, 0.12, 0.34, std(p.pillowColor || '#b7b9ad'), 0, 0.51, -D / 2 + 0.32, 0.14); break;
-      }
-      case 'nightstand': {
-        const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46, dm = std(sec); if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0);
-        box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.72, D / 2 + 0.008); box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.28, D / 2 + 0.008); break;
-      }
-      case 'desk': {
-        const W = p.width || 1.6, H = p.height || 0.76, D = p.depth || 0.85, wm = applyTexOpts(this.textures.getWoodGrain(col)), sm = std(sec);
-        if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, 0.05, D, wm, 0, H - 0.025, 0); box(0.06, H - 0.05, D - 0.06, sm, -W / 2 + 0.05, (H - 0.05) / 2, 0);
-        box(0.46, H - 0.05, D - 0.06, wm, W / 2 - 0.25, (H - 0.05) / 2, 0); box(W - 0.1, H * 0.45, 0.04, sm, 0, H * 0.55, -D / 2 + 0.04); break;
-      }
-      case 'desk_chair': {
-        if (obj.contactShadow) this._addCS(g, 0.58, 0.58); const mm = std(sec, { metalness: 0.3 }), fm = applyTexOpts(null);
-        cyl(0.24, 0.28, 0.06, 6, mm, 0, 0.03, 0); cyl(0.035, 0.035, 0.38, 8, mm, 0, 0.25, 0);
-        box(0.48, 0.08, 0.46, fm, 0, 0.46, 0); box(0.06, 0.36, 0.05, mm, 0, 0.65, -0.23); box(0.44, 0.34, 0.07, fm, 0, 0.78, -0.22); break;
-      }
+      case 'window_blinds': { const W = p.width || 1.35, H = p.height || 1.15, sl = p.slatCount || 10, sm = std('#2b3038'); box(W + 0.1, H + 0.1, 0.06, std(col), 0, H / 2, 0); pln(W, H, customTex ? new THREE.MeshBasicMaterial({ map: customTex }) : new THREE.MeshBasicMaterial({ color: m.emissive || '#1e324a' }), 0, H / 2, 0.035); for (let i = 0; i < sl; i++) box(W - 0.04, 0.022, 0.045, sm, 0, 0.1 + (i / sl) * (H - 0.14), 0.055, 0.42); break; }
+      case 'wardrobe': { const W = p.width || 1.1, H = p.height || 2.05, D = p.depth || 0.7, hm = std('#9c8656'); if (obj.contactShadow) this._addCS(g, W, D); box(W, H - 0.06, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, (H - 0.06) / 2, 0); box(W + 0.06, 0.06, D + 0.05, std(sec), 0, H - 0.03, 0); box(0.02, H - 0.14, 0.02, std(sec), 0, (H - 0.06) / 2, D / 2 + 0.005); box(0.03, 0.14, 0.04, hm, -0.07, 1.05, D / 2 + 0.02); box(0.03, 0.14, 0.04, hm, 0.07, 1.05, D / 2 + 0.02); break; }
+      case 'bed': { const W = p.width || 1.15, D = p.depth || 2.0, fm = std(sec); if (obj.contactShadow) this._addCS(g, W, D); box(W, 0.2, D, fm, 0, 0.16, 0); box(W, 0.85, 0.08, fm, 0, 0.425, -D / 2 + 0.04); box(W - 0.06, 0.22, D - 0.1, std('#9ea39b'), 0, 0.36, 0.02); box(W - 0.02, 0.18, D * 0.7, applyTexOpts(null), 0, 0.4, 0.22); box(0.62, 0.12, 0.34, std(p.pillowColor || '#b7b9ad'), 0, 0.51, -D / 2 + 0.32, 0.14); break; }
+      case 'nightstand': { const W = p.width || 0.52, H = p.height || 0.56, D = p.depth || 0.46, dm = std(sec); if (obj.contactShadow) this._addCS(g, W, D); box(W, H, D, applyTexOpts(this.textures.getWoodGrain(col)), 0, H / 2, 0); box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.72, D / 2 + 0.008); box(W - 0.06, H * 0.36, 0.02, dm, 0, H * 0.28, D / 2 + 0.008); break; }
+      case 'desk': { const W = p.width || 1.6, H = p.height || 0.76, D = p.depth || 0.85, wm = applyTexOpts(this.textures.getWoodGrain(col)), sm = std(sec); if (obj.contactShadow) this._addCS(g, W, D); box(W, 0.05, D, wm, 0, H - 0.025, 0); box(0.06, H - 0.05, D - 0.06, sm, -W / 2 + 0.05, (H - 0.05) / 2, 0); box(0.46, H - 0.05, D - 0.06, wm, W / 2 - 0.25, (H - 0.05) / 2, 0); box(W - 0.1, H * 0.45, 0.04, sm, 0, H * 0.55, -D / 2 + 0.04); break; }
+      case 'desk_chair': { if (obj.contactShadow) this._addCS(g, 0.58, 0.58); const mm = std(sec, { metalness: 0.3 }), fm = applyTexOpts(null); cyl(0.24, 0.28, 0.06, 6, mm, 0, 0.03, 0); cyl(0.035, 0.035, 0.38, 8, mm, 0, 0.25, 0); box(0.48, 0.08, 0.46, fm, 0, 0.46, 0); box(0.06, 0.36, 0.05, mm, 0, 0.65, -0.23); box(0.44, 0.34, 0.07, fm, 0, 0.78, -0.22); break; }
       case 'rug': box(p.width || 2.1, 0.016, p.depth || 1.7, applyTexOpts(this.textures.getRugTexture(col, sec), { roughness: 0.96 }), 0, 0.008, 0); break;
-      case 'wall_shelf': {
-        const W = p.width || 0.95, D = p.depth || 0.24, n = p.mediaCount || 6, tc = ['#1b1d24', '#5c2222', '#263f59', '#3d3927'];
-        box(W, 0.04, D, applyTexOpts(null), 0, 0.02, D / 2);
-        for (let i = 0; i < n; i++) box(0.045, 0.16, 0.12, std(tc[i % tc.length]), -W / 2 + 0.1 + i * 0.065, 0.12, D / 2); break;
-      }
-      case 'crt_monitor': {
-        if (obj.contactShadow) this._addCS(g, 0.46, 0.44);
-        const pm = std(col), st = customTex || this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...');
-        box(0.28, 0.05, 0.26, pm, 0, 0.025, 0); box(0.44, 0.38, 0.24, pm, 0, 0.24, 0.04); box(0.3, 0.28, 0.22, pm, 0, 0.24, -0.15);
-        pln(0.35, 0.27, p.screenOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163); break;
-      }
-      case 'pc_tower': {
-        const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44; if (obj.contactShadow) this._addCS(g, W, D);
-        box(W, H, D, applyTexOpts(null), 0, H / 2, 0); box(W - 0.04, 0.045, 0.02, std(sec), 0, H - 0.08, D / 2 + 0.004);
-        box(0.02, 0.02, 0.02, p.powerLed !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#47d15a' }) : std('#222222'), -0.05, H * 0.45, D / 2 + 0.008); break;
-      }
+      case 'wall_shelf': { const W = p.width || 0.95, D = p.depth || 0.24, n = p.mediaCount || 6, tc = ['#1b1d24', '#5c2222', '#263f59', '#3d3927']; box(W, 0.04, D, applyTexOpts(null), 0, 0.02, D / 2); for (let i = 0; i < n; i++) box(0.045, 0.16, 0.12, std(tc[i % tc.length]), -W / 2 + 0.1 + i * 0.065, 0.12, D / 2); break; }
+      case 'crt_monitor': { if (obj.contactShadow) this._addCS(g, 0.46, 0.44); const pm = std(col), st = customTex || this.textures.getCRTScreen(m.emissive || '#2fa84f', p.screenText || 'C:\\> SCANNING...'); box(0.28, 0.05, 0.26, pm, 0, 0.025, 0); box(0.44, 0.38, 0.24, pm, 0, 0.24, 0.04); box(0.3, 0.28, 0.22, pm, 0, 0.24, -0.15); pln(0.35, 0.27, p.screenOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ map: st }) : std('#0b0e0c', { roughness: 0.2 }), 0, 0.25, 0.163); break; }
+      case 'pc_tower': { const W = p.width || 0.22, H = p.height || 0.44, D = p.depth || 0.44; if (obj.contactShadow) this._addCS(g, W, D); box(W, H, D, applyTexOpts(null), 0, H / 2, 0); box(W - 0.04, 0.045, 0.02, std(sec), 0, H - 0.08, D / 2 + 0.004); box(0.02, 0.02, 0.02, p.powerLed !== false ? new THREE.MeshBasicMaterial({ color: m.emissive || '#47d15a' }) : std('#222222'), -0.05, H * 0.45, D / 2 + 0.008); break; }
       case 'keyboard': box(0.44, 0.025, 0.16, std(col), 0, 0.0125, 0); box(0.4, 0.016, 0.12, std(sec), 0, 0.026, 0); break;
       case 'mouse': box(0.22, 0.008, 0.2, std(sec), 0, 0.004, 0); box(0.06, 0.028, 0.1, std(col), 0, 0.02, 0.01); break;
-      case 'boombox': {
-        if (obj.contactShadow) this._addCS(g, 0.38, 0.18); const sm = std(sec);
-        box(0.36, 0.17, 0.14, applyTexOpts(null), 0, 0.085, 0);
-        cyl(0.052, 0.052, 0.02, 10, sm, -0.11, 0.085, 0.068, Math.PI / 2); cyl(0.052, 0.052, 0.02, 10, sm, 0.11, 0.085, 0.068, Math.PI / 2);
-        box(0.2, 0.02, 0.03, sm, 0, 0.19, 0); break;
-      }
-      case 'lava_lamp': {
-        const sm = std(sec); cyl(0.04, 0.055, 0.08, 8, sm, 0, 0.04, 0);
-        cyl(0.022, 0.048, 0.21, 8, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff5c26' }) : std(col), 0, 0.185, 0);
-        cyl(0.018, 0.024, 0.04, 8, sm, 0, 0.31, 0); break;
-      }
-      case 'desk_lamp': {
-        if (obj.contactShadow) this._addCS(g, 0.2, 0.2); const mm = std(col, { metalness: 0.35 });
-        cyl(0.08, 0.09, 0.03, 10, mm, 0, 0.015, 0); box(0.025, 0.34, 0.025, mm, 0, 0.18, -0.02, 0.22);
-        const sh = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.12, 10), mm); sh.position.set(0, 0.34, 0.06); sh.rotation.x = 0.55; g.add(sh);
-        const bl = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : std('#444444'));
-        bl.position.set(0, 0.31, 0.07); g.add(bl); break;
-      }
-      case 'ceiling_fan': {
-        const mm = std(col), r = p.bladeRadius || 0.68, n = p.bladeCount || 4;
-        cyl(0.03, 0.03, 0.24, 8, mm, 0, -0.12, 0); cyl(0.11, 0.11, 0.08, 10, mm, 0, -0.26, 0);
-        const dm = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), p.lightOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffd285' }) : std('#555555'));
-        dm.position.y = -0.32; g.add(dm);
-        for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; box(r, 0.015, 0.14, std('#3d2c20'), Math.cos(a) * (r * 0.52), -0.25, Math.sin(a) * (r * 0.52), 0, -a, 0); }
-        break;
-      }
+      case 'boombox': { if (obj.contactShadow) this._addCS(g, 0.38, 0.18); const sm = std(sec); box(0.36, 0.17, 0.14, applyTexOpts(null), 0, 0.085, 0); cyl(0.052, 0.052, 0.02, 10, sm, -0.11, 0.085, 0.068, Math.PI / 2); cyl(0.052, 0.052, 0.02, 10, sm, 0.11, 0.085, 0.068, Math.PI / 2); box(0.2, 0.02, 0.03, sm, 0, 0.19, 0); break; }
+      case 'lava_lamp': { const sm = std(sec); cyl(0.04, 0.055, 0.08, 8, sm, 0, 0.04, 0); cyl(0.022, 0.048, 0.21, 8, emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ff5c26' }) : std(col), 0, 0.185, 0); cyl(0.018, 0.024, 0.04, 8, sm, 0, 0.31, 0); break; }
+      case 'desk_lamp': { if (obj.contactShadow) this._addCS(g, 0.2, 0.2); const mm = std(col, { metalness: 0.35 }); cyl(0.08, 0.09, 0.03, 10, mm, 0, 0.015, 0); box(0.025, 0.34, 0.025, mm, 0, 0.18, -0.02, 0.22); const sh = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.12, 10), mm); sh.position.set(0, 0.34, 0.06); sh.rotation.x = 0.55; g.add(sh); const bl = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), p.isOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffca6b' }) : std('#444444')); bl.position.set(0, 0.31, 0.07); g.add(bl); break; }
+      case 'ceiling_fan': { const mm = std(col), r = p.bladeRadius || 0.68, n = p.bladeCount || 4; cyl(0.03, 0.03, 0.24, 8, mm, 0, -0.12, 0); cyl(0.11, 0.11, 0.08, 10, mm, 0, -0.26, 0); const dm = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), p.lightOn !== false && emInt > 0 ? new THREE.MeshBasicMaterial({ color: m.emissive || '#ffd285' }) : std('#555555')); dm.position.y = -0.32; g.add(dm); for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; box(r, 0.015, 0.14, std('#3d2c20'), Math.cos(a) * (r * 0.52), -0.25, Math.sin(a) * (r * 0.52), 0, -a, 0); } break; }
       case 'corkboard': { const W = p.width || 0.78, H = p.height || 0.52; box(W + 0.05, H + 0.05, 0.03, std(sec)); pln(W, H, applyTexOpts(this.textures.getCorkboard(col)), 0, 0, 0.017); break; }
       case 'poster': pln(p.width || 0.56, p.height || 0.76, applyTexOpts(this.textures.getPosterTexture(p.title || obj.id, col, sec), { roughness: 0.85 })); break;
       case 'coffee_mug': { const r = p.radius || 0.045, h = p.height || 0.1; cyl(r, r * 0.9, h, 10, applyTexOpts(null), 0, h / 2, 0); cyl(r * 0.82, r * 0.82, 0.01, 10, std(sec), 0, h - 0.008, 0); box(0.018, h * 0.55, 0.035, std(col), r + 0.01, h * 0.52, 0); break; }
@@ -691,8 +626,8 @@ export class RetroSceneRenderer {
     this._ro?.disconnect(); window.removeEventListener('resize', this._onWinResize);
     this._unsubs?.forEach((u) => u());
     for (const id of [...this.meshRegistry.keys()]) this._removeObjectMesh(id);
-    this._particleSystems.clear(); this._lightGizmos.clear(); this._overriddenIds.clear();
-    this.textures.disposeAll(); this.models.disposeAll();
+    this._particleSystems.clear(); this._lightGizmos.clear(); this._videoObjectMap.clear(); this._overriddenIds.clear();
+    this.textures.disposeAll(); this.models.disposeAll(); this.videos.disposeAll();
     this.renderTarget?.dispose(); this.postQuad?.geometry.dispose(); this.postMat?.dispose(); this.controls?.dispose(); this.renderer?.dispose();
   }
 }
