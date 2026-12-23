@@ -4,21 +4,27 @@ import {
   ALLOWED_SFX_NAMES, ALLOWED_TRACK_TYPES, MAX_DYNAMIC_LIGHTS, validateProjectBundle
 } from './schema.js';
 
-const DB_NAME = 'ps1_scene_studio_db', DB_VER = 1, OS_NAME = 'project_bundles', DEF_KEY = 'active_project_v1';
+const DB_NAME = 'ps1_scene_studio_db', DB_VER = 2;
+const OS_NAME = 'project_bundles', BIN_STORE = 'binary_assets', DEF_KEY = 'active_project_v1';
 
 export function getStorageDiagnostics() {
   const p = location.protocol, o = location.origin, sand = o === 'null' || p === 'content:' || p === 'file:';
   if (!window.indexedDB) return { status: 'unavailable', message: 'IndexedDB unavailable. Use Download .json backups.' };
-  if (sand) return { status: 'warning', message: `Sandboxed (${p}). Host on GitHub Pages for persistent IndexedDB; use .json backups.` };
-  return { status: 'ready', message: `IndexedDB auto-save active (${o}).` };
+  if (sand) return { status: 'warning', message: `Sandboxed (${p}). Host on GitHub Pages for persistent IndexedDB.` };
+  return { status: 'ready', message: `IndexedDB + Binary Media Vault active (${o}).` };
 }
 
 function openDB() {
   return new Promise((res, rej) => {
     if (!window.indexedDB) return rej(new Error('IndexedDB unsupported.'));
     const r = indexedDB.open(DB_NAME, DB_VER);
-    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(OS_NAME)) r.result.createObjectStore(OS_NAME, { keyPath: 'storageKey' }); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains(OS_NAME)) db.createObjectStore(OS_NAME, { keyPath: 'storageKey' });
+      if (!db.objectStoreNames.contains(BIN_STORE)) db.createObjectStore(BIN_STORE, { keyPath: 'assetId' });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
   });
 }
 
@@ -57,6 +63,55 @@ export async function clearIDBStorage(key = DEF_KEY) {
   });
 }
 
+// --- BINARY BLOB VAULT (Videos <= 20MB, Audio <= 8MB without JSON base64 bloat) ---
+export async function saveBinaryBlobToIDB(assetId, blob, meta = {}) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(BIN_STORE, 'readwrite');
+    tx.objectStore(BIN_STORE).put({ assetId, blob, ...meta, savedAt: new Date().toISOString() });
+    tx.oncomplete = () => { db.close(); res({ ok: true }); };
+    tx.onerror = () => { db.close(); rej(tx.error); };
+  });
+}
+
+export async function loadBinaryBlobFromIDB(assetId) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(BIN_STORE, 'readonly'), req = tx.objectStore(BIN_STORE).get(assetId);
+    req.onsuccess = () => { const rec = req.result || null; db.close(); res(rec); };
+    req.onerror = () => { db.close(); rej(req.error); };
+  });
+}
+
+export async function deleteBinaryBlobFromIDB(assetId) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(BIN_STORE, 'readwrite');
+    tx.objectStore(BIN_STORE).delete(assetId);
+    tx.oncomplete = () => { db.close(); res({ ok: true }); };
+    tx.onerror = () => { db.close(); rej(tx.error); };
+  });
+}
+
+export async function clearAllBinaryBlobsFromIDB() {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(BIN_STORE, 'readwrite');
+    tx.objectStore(BIN_STORE).clear();
+    tx.oncomplete = () => { db.close(); res({ ok: true }); };
+    tx.onerror = () => { db.close(); rej(tx.error); };
+  });
+}
+
+export function downloadBlobFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { filename, bytes: blob.size };
+}
+
 export function attachAutoSave(store, { storageKey = DEF_KEY, debounceMs = 250, onStatus } = {}) {
   let tid = null, dirty = false;
   const flush = async () => {
@@ -78,10 +133,8 @@ export function attachAutoSave(store, { storageKey = DEF_KEY, debounceMs = 250, 
 
 export function downloadProjectBackup(store) {
   const b = store.exportBundle(), fn = `${b.activeScene.meta.id}_backup_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
-  const txt = JSON.stringify(b, null, 2), url = URL.createObjectURL(new Blob([txt], { type: 'application/json' }));
-  const a = document.createElement('a'); a.href = url; a.download = fn; document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  return { filename: fn, bytes: txt.length };
+  const txt = JSON.stringify(b, null, 2);
+  return downloadBlobFile(new Blob([txt], { type: 'application/json' }), fn);
 }
 
 export async function restoreProjectBackupFile(file, store, key = DEF_KEY) {
@@ -94,11 +147,12 @@ export async function restoreProjectBackupFile(file, store, key = DEF_KEY) {
     ok: true, objectCount: parsed.activeScene.objects.length, snapshotCount: parsed.snapshots.length,
     textureCount: Object.keys(parsed.assets?.textures || {}).length,
     modelCount: Object.keys(parsed.assets?.models || {}).length,
-    audioCount: Object.keys(parsed.assets?.audio || {}).length
+    audioCount: Object.keys(parsed.assets?.audio || {}).length,
+    videoCount: Object.keys(parsed.assets?.videos || {}).length
   };
 }
 
-export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = [], audioAssets = []) {
+export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets = [], audioAssets = [], videoAssets = []) {
   const fmt = (a) => `[${a.map((n) => Number(n.toFixed(3))).join(', ')}]`;
   const lightCount = doc.objects.filter((o) => o.archetype === 'light_source').length;
   const lines = [
@@ -112,16 +166,20 @@ export function buildAIContext(doc, snaps = [], textureAssets = [], modelAssets 
   doc.objects.forEach((o) => {
     const tex = o.material.textureId ? ` tex=${o.material.textureId}` : '';
     const mdl = o.props?.modelId ? ` model=${o.props.modelId}` : '';
+    const vid = o.props?.videoId ? ` video=${o.props.videoId}` : '';
     const lt = o.archetype === 'light_source' ? ` light=${o.props.lightType}(int=${o.props.intensity ?? 2})` : '';
-    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${mdl}${lt}`);
+    lines.push(`  - ${o.id}${o.visible === false ? ' [HIDDEN]' : ''} | "${o.name}" [${o.archetype}/${o.category}] | pos=${fmt(o.transform.pos)} rot=${fmt(o.transform.rot)} scale=${fmt(o.transform.scale)} | color=${o.material.color}${tex}${mdl}${vid}${lt}`);
   });
-  if (doc.timeline?.tracks?.length) {
-    lines.push(`Timeline (duration=${doc.timeline.duration}s, tracks=${doc.timeline.tracks.length}):`);
-    doc.timeline.tracks.forEach((tr) => lines.push(`  - ${tr.id} [${tr.type}] @ ${tr.t !== undefined ? tr.t : `${tr.t0}..${tr.t1}`}s`));
+  if (doc.timeline) {
+    const kfs = doc.timeline.cameraKeyframes || [], trs = doc.timeline.tracks || [];
+    lines.push(`Timeline (duration=${doc.timeline.duration}s, cameraKeyframes=${kfs.length}, tracks=${trs.length}):`);
+    kfs.forEach((k) => lines.push(`  * KF ${k.id} @${k.t}s [${k.mode || 'smooth'}] pos=${fmt(k.pos)} target=${fmt(k.target)}`));
+    trs.forEach((tr) => lines.push(`  - ${tr.id} [${tr.type}] @ ${tr.t !== undefined ? tr.t : `${tr.t0}..${tr.t1}`}s`));
   }
   if (textureAssets.length) lines.push(`Custom Textures: ${textureAssets.map((t) => t.id).join(', ')}`);
   if (modelAssets.length) lines.push(`Custom GLBs: ${modelAssets.map((m) => m.id).join(', ')}`);
   if (audioAssets.length) lines.push(`Custom Audio: ${audioAssets.map((a) => `${a.id}("${a.name}")`).join(', ')}`);
+  if (videoAssets.length) lines.push(`Custom Videos: ${videoAssets.map((v) => `${v.id}(${v.width}x${v.height})`).join(', ')}`);
   if (snaps.length) lines.push(`Snapshots (${snaps.length}): ${snaps.map((s) => `"${s.name}"`).join(', ')}`);
   lines.push(`Built-in SFX: ${ALLOWED_SFX_NAMES.join(', ')} | Track Types: ${ALLOWED_TRACK_TYPES.join(', ')}`);
   lines.push(`Allowed Ops: ${ALLOWED_PATCH_OPS.join(', ')} | Light Types: ${ALLOWED_LIGHT_TYPES.join(', ')} | Archetypes: ${ALLOWED_ARCHETYPES.join(', ')} | === END ===`);
